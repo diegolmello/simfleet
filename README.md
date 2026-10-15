@@ -64,7 +64,15 @@ simfleet skill install            # optional: teach Claude Code and Codex to use
 simfleet serve                    # dashboard + API on http://127.0.0.1:8790 and the menu-bar icon
 ```
 
-Then, in another terminal (or from an agent):
+Then, in another terminal (or from an agent), from inside the worktree:
+
+```bash
+simfleet lane up ios        # free device + leased Metro port for this session (starts the server if needed)
+simfleet lane launch <lane-id>
+simfleet lane down          # Metro, port, claim, and the device the lane booted
+```
+
+Or step by step:
 
 ```bash
 simfleet sim list                                     # iOS simulators with slim state
@@ -179,6 +187,8 @@ worktrees to their main checkout (override with `SIM_FLEET_PROJECT_ROOT`).
     "production":  { "portRange": [8400, 8499] }
   },
   // Everything below is optional.
+  "framework": "expo",                                          // or "react-native" for bare RN (no dev client)
+  "lanes": { "androidAvds": ["Pixel_8_API_35"] },               // AVDs `lane up android` may boot
   "nativeAuth": { "provider": "your-auth-provider", "allowedAppIdentifiers": ["com.example.app.dev", "com.example.app"] },
   "simslimProfile": ".simslim/profile.json",
   "autoSlim": true,

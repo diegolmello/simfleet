@@ -19,7 +19,13 @@ export type FleetSession = {
   metroPid: number | null;
   logPath: string;
   startedAt: string;
+  /** The agent session that started the lane; it owns the device and the Metro port. */
+  owner?: AgentIdentity;
+  /** The lane booted its device, so stopping the lane shuts the device down. */
+  bootedByLane?: boolean;
 };
+
+export type AgentIdentity = { agent: string; sessionId: string };
 
 /**
  * An agent session that claimed or recently drove a device. Touches are

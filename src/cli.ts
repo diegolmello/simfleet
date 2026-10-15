@@ -1,3 +1,8 @@
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 const baseUrl = process.env.SIM_FLEET_URL || "http://127.0.0.1:8790";
 const args = process.argv.slice(2);
 
@@ -22,6 +27,12 @@ function identityHeaders(): Record<string, string> {
   return identity
     ? { "x-simfleet-agent": identity.agent, "x-simfleet-session": identity.sessionId }
     : {};
+}
+
+function worktreeRoot(): string {
+  const result = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
+  if (result.status !== 0) throw new Error("Run simfleet lane up from inside a git worktree");
+  return result.stdout.trim();
 }
 
 function usage(): never {
@@ -64,6 +75,9 @@ function usage(): never {
   simfleet sim rotate <udid> <orientation>
   simfleet sim open-url <udid> <url>
   simfleet sim shake <udid>
+  simfleet lane up [ios|android] [environment] [deviceId]
+                                      lease a free device + Metro port for this worktree and session
+  simfleet lane down [laneId]         stop this session's lanes (Metro, claim, device it booted)
   simfleet lane list
   simfleet lane start <worktreePath> <udid> [environment] [mode] [preferredPort]
   simfleet lane <launch|stop|log> <laneId>
@@ -71,8 +85,49 @@ function usage(): never {
   process.exit(help ? 0 : 2);
 }
 
+const SERVER_START_TIMEOUT_MS = 90_000;
+
+/** Starts `simfleet serve` in the background when nothing answers, so agents never have to. */
+async function startServer(): Promise<void> {
+  const logDirectory = path.join(os.homedir(), "Library", "Logs", "simfleet");
+  fs.mkdirSync(logDirectory, { recursive: true });
+  const log = fs.openSync(path.join(logDirectory, "serve.log"), "a");
+  const entry = path.resolve(import.meta.dir, "..", "bin", "simfleet.ts");
+  const child = spawn(process.execPath, [entry, "serve"], {
+    detached: true,
+    stdio: ["ignore", log, log],
+  });
+  let exited = false;
+  child.once("exit", () => {
+    exited = true;
+  });
+  child.unref();
+  fs.closeSync(log);
+  const deadline = Date.now() + SERVER_START_TIMEOUT_MS;
+  while (Date.now() < deadline && !exited) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    try {
+      await fetch(new URL("/api/v1/capabilities", baseUrl), { signal: AbortSignal.timeout(1000) });
+      return;
+    } catch {
+      // Still starting.
+    }
+  }
+  throw new Error(`simfleet serve did not start; see ${path.join(logDirectory, "serve.log")}`);
+}
+
+async function fetchServer(url: URL, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (process.env.SIM_FLEET_URL) throw error;
+    await startServer();
+    return fetch(url, init);
+  }
+}
+
 async function request(pathname: string, init?: RequestInit): Promise<unknown> {
-  const response = await fetch(new URL(pathname, baseUrl), {
+  const response = await fetchServer(new URL(pathname, baseUrl), {
     ...init,
     headers: {
       ...identityHeaders(),
@@ -186,7 +241,7 @@ async function main(): Promise<unknown> {
     }
     if (command === "screenshot") {
       if (!emuArgs[0]) usage();
-      const response = await fetch(new URL(`${base}/screenshot`, baseUrl), {
+      const response = await fetchServer(new URL(`${base}/screenshot`, baseUrl), {
         headers: identityHeaders(),
       });
       if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
@@ -280,6 +335,41 @@ async function main(): Promise<unknown> {
 
   if (domain === "lane") {
     if (command === "list") return request("/api/v1/lanes");
+    if (command === "up") {
+      const [platform = "ios", environment = "development", deviceId] = rest;
+      if (platform !== "ios" && platform !== "android") usage();
+      if (!callerIdentity()) {
+        throw new Error("Could not detect the calling agent session; set SIMFLEET_AGENT and SIMFLEET_SESSION_ID");
+      }
+      return waitForJob(
+        await post("/api/v1/lanes/acquire", {
+          worktreePath: worktreeRoot(),
+          platform,
+          environment,
+          deviceId,
+        }),
+        "Lane acquire failed",
+      );
+    }
+    if (command === "down") {
+      const identity = callerIdentity();
+      const { lanes } = (await request("/api/v1/lanes")) as {
+        lanes: Array<{ id: string; owner?: { agent: string; sessionId: string } }>;
+      };
+      const ids = rest[0]
+        ? [rest[0]]
+        : lanes
+            .filter(
+              (lane) =>
+                identity &&
+                lane.owner?.agent === identity.agent &&
+                lane.owner.sessionId === identity.sessionId,
+            )
+            .map((lane) => lane.id);
+      const stopped = [];
+      for (const id of ids) stopped.push(await post(`/api/v1/lanes/${encodeURIComponent(id)}/stop`));
+      return { stopped };
+    }
     if (command === "start") {
       const [worktreePath, simulatorUdid, environment = "development", mode = "debug", port] = rest;
       if (!worktreePath || !simulatorUdid) usage();

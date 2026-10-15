@@ -10,6 +10,8 @@ import {
   getVariant,
   isAppEnvironment,
   isBuildMode,
+  type AppEnvironment,
+  type BuildMode,
 } from "./config";
 import {
   loadState,
@@ -19,6 +21,7 @@ import {
   setSlimOptOut,
   slimOptOuts,
   updateState,
+  type AgentIdentity,
   type DevicePlatform,
   type FleetSession,
 } from "./state";
@@ -35,6 +38,7 @@ import {
   listInstalledAvds,
   removeLaneReverse,
   sendEmulatorInput,
+  serialForAvd,
   type AndroidButton,
   type AndroidInput,
   type EmulatorAction,
@@ -51,11 +55,21 @@ import {
 import {
   AGENT_HEADER,
   SESSION_HEADER,
+  agentSessionAlive,
   attributeAgents,
+  deviceHolders,
   getAgentSessions,
   recordAttachment,
   releaseAttachment,
+  sameAgent,
 } from "./agents";
+import {
+  iosLaneCandidates,
+  newestIphoneSpec,
+  pickLaneDevice,
+  type LaneDeviceCandidate,
+  type SimulatorRuntime,
+} from "./lanes";
 import { createRebundledRelease, ensureNativeShell, nativeBuildPlan } from "./native";
 import { createFleetWorktree } from "./worktree";
 import {
@@ -530,59 +544,98 @@ function recordTouch(request: Request, deviceId: string, platform: DevicePlatfor
   }
 }
 
-async function startSession(request: Request): Promise<Response> {
-  const input = await body(request);
-  if (
-    typeof input.worktreePath !== "string" ||
-    typeof input.simulatorUdid !== "string" ||
-    !isAppEnvironment(input.environment) ||
-    !isBuildMode(input.mode)
-  ) {
-    return errorResponse("worktreePath, simulatorUdid, environment, and mode are required");
+function requestIdentity(request: Request): AgentIdentity | null {
+  const agent = request.headers.get(AGENT_HEADER);
+  const sessionId = request.headers.get(SESSION_HEADER);
+  if (!agent || !sessionId || !/^[\w.-]{1,40}$/.test(agent) || sessionId.length > 200) return null;
+  return { agent, sessionId };
+}
+
+function activeLanes(): FleetSession[] {
+  return loadState().sessions.filter(sessionIsActive);
+}
+
+function assertDeviceFree(deviceId: string, caller: AgentIdentity | null): void {
+  const others = deviceHolders(deviceId, activeLanes()).filter(
+    (holder) => !caller || !sameAgent(holder, caller),
+  );
+  if (others.length) {
+    const names = new Set(others.map((holder) => `${holder.agent}:${holder.sessionId}`));
+    throw new HttpError(`Device ${deviceId} is held by ${[...names].join(", ")}`, 409);
   }
-  const platform = devicePlatformFor(input.simulatorUdid, input.platform);
+}
+
+type LaneInput = {
+  worktreePath: string;
+  simulatorUdid: string;
+  platform: DevicePlatform;
+  environment: AppEnvironment;
+  mode: BuildMode;
+  preferredPort?: unknown;
+  owner: AgentIdentity | null;
+  bootedByLane?: boolean;
+};
+
+function replacesBootedLane(sessions: FleetSession[], input: LaneInput): boolean {
+  return sessions.some(
+    (session) =>
+      session.simulatorUdid === input.simulatorUdid &&
+      session.bootedByLane &&
+      session.owner &&
+      input.owner &&
+      sameAgent(session.owner, input.owner),
+  );
+}
+
+async function createLane(input: LaneInput): Promise<FleetSession> {
+  const { platform } = input;
   if (platform === "android" && input.mode === "release") {
-    return errorResponse(
+    throw new HttpError(
       "Android release lanes are not supported yet; start a debug lane on the emulator instead",
+      400,
     );
   }
   const worktrees = await getWorktrees(repoRoot);
   const worktree = worktrees.find((candidate) => candidate.path === input.worktreePath);
-  if (!worktree) return errorResponse("Unknown worktree path");
+  if (!worktree) throw new HttpError("Unknown worktree path", 400);
   const currentState = loadState();
   if (
     currentState.sessions.some(
-      (session) => session.worktreePath === worktree.path && sessionIsActive(session),
+      (session) =>
+        session.worktreePath === worktree.path &&
+        sessionPlatform(session) === platform &&
+        sessionIsActive(session),
     )
   ) {
-    return errorResponse("This worktree already has a managed Metro session");
+    throw new HttpError(`This worktree already has a managed ${platform} lane`, 400);
   }
   if (
     currentState.sessions.some(
       (session) => session.simulatorUdid === input.simulatorUdid && sessionIsActive(session),
     )
   ) {
-    return errorResponse("This device is already assigned to a managed lane");
+    throw new HttpError("This device is already assigned to a managed lane", 400);
   }
+  assertDeviceFree(input.simulatorUdid, input.owner);
   const variant = getVariant(input.environment, input.mode);
   let port: number | null = null;
   if (input.mode === "release" && input.preferredPort !== undefined) {
-    return errorResponse("release lanes embed their JS bundle and do not lease a Metro port");
+    throw new HttpError("release lanes embed their JS bundle and do not lease a Metro port", 400);
   }
   if (input.mode === "debug" && input.preferredPort !== undefined) {
     if (!Number.isInteger(input.preferredPort)) {
-      return errorResponse("preferredPort must be an integer");
+      throw new HttpError("preferredPort must be an integer", 400);
     }
     port = Number(input.preferredPort);
     const [start, end] = variant.portRange;
     if (port < start || port > end) {
-      return errorResponse(`preferredPort must be within ${start}-${end} for this variant`);
+      throw new HttpError(`preferredPort must be within ${start}-${end} for this variant`, 400);
     }
     if (
       currentState.sessions.some((session) => session.port === port && sessionIsActive(session)) ||
       !(await isPortAvailable(port))
     ) {
-      return errorResponse(`Metro port ${port} is already in use`, 409);
+      throw new HttpError(`Metro port ${port} is already in use`, 409);
     }
   } else if (input.mode === "debug") {
     port = await allocatePort(input.environment, input.mode, currentState.sessions);
@@ -601,6 +654,10 @@ async function startSession(request: Request): Promise<Response> {
     metroPid: null,
     logPath: logPathFor(id),
     startedAt: new Date().toISOString(),
+    ...(input.owner ? { owner: input.owner } : {}),
+    ...(input.bootedByLane || replacesBootedLane(currentState.sessions, input)
+      ? { bootedByLane: true }
+      : {}),
   };
   const session: FleetSession =
     input.mode === "debug"
@@ -612,27 +669,296 @@ async function startSession(request: Request): Promise<Response> {
   updateState((state) => {
     state.sessions = state.sessions.filter(
       (existing) =>
-        existing.worktreePath !== session.worktreePath &&
+        !(existing.worktreePath === session.worktreePath && sessionPlatform(existing) === platform) &&
         existing.simulatorUdid !== session.simulatorUdid,
     );
     state.sessions.push(session);
   });
-  recordTouch(request, session.simulatorUdid, platform);
+  if (input.owner) {
+    recordAttachment({ deviceId: session.simulatorUdid, platform, ...input.owner, source: "claim" });
+  }
   invalidateStatus();
+  return session;
+}
+
+async function startSession(request: Request): Promise<Response> {
+  const input = await body(request);
+  if (
+    typeof input.worktreePath !== "string" ||
+    typeof input.simulatorUdid !== "string" ||
+    !isAppEnvironment(input.environment) ||
+    !isBuildMode(input.mode)
+  ) {
+    return errorResponse("worktreePath, simulatorUdid, environment, and mode are required");
+  }
+  const session = await createLane({
+    worktreePath: input.worktreePath,
+    simulatorUdid: input.simulatorUdid,
+    platform: devicePlatformFor(input.simulatorUdid, input.platform),
+    environment: input.environment,
+    mode: input.mode,
+    preferredPort: input.preferredPort,
+    owner: requestIdentity(request),
+  });
+  recordTouch(request, session.simulatorUdid, sessionPlatform(session));
   return json({ session }, { status: 201 });
 }
 
-async function stopSession(id: string): Promise<Response> {
-  const state = loadState();
-  const session = state.sessions.find((candidate) => candidate.id === id);
+async function shutdownDevice(deviceId: string, platform: DevicePlatform): Promise<void> {
+  const operations = platform === "android" ? emulatorOperations : simulatorOperations;
+  await operations.get(deviceId)?.promise.catch(() => undefined);
+  if (platform === "android") await runEmulatorAction("shutdown", deviceId, {});
+  else await runSimulatorAction("shutdown", deviceId);
+}
+
+/**
+ * Stopping a lane returns everything it took: the Metro process and port, the
+ * owner's claim, and the device itself when the lane booted it. The device
+ * shuts down outside the session lock so other lanes are not held up by it.
+ */
+async function stopLane(session: FleetSession): Promise<{ deviceShutdown: boolean }> {
+  const platform = sessionPlatform(session);
+  const stopped = await serializeSessionMutation(async () => {
+    if (!loadState().sessions.some((candidate) => candidate.id === session.id)) return false;
+    await stopManagedMetro(session).catch((error) =>
+      console.warn("[sim-fleet] lane Metro was not stopped", session.id, error),
+    );
+    if (platform === "android") await removeLaneReverse(session).catch(() => undefined);
+    updateState((state) => {
+      state.sessions = state.sessions.filter((candidate) => candidate.id !== session.id);
+    });
+    if (session.owner) {
+      releaseAttachment(session.simulatorUdid, session.owner.agent, session.owner.sessionId);
+    }
+    invalidateStatus();
+    return true;
+  });
+  if (!stopped || !session.bootedByLane) return { deviceShutdown: false };
+  await shutdownDevice(session.simulatorUdid, platform);
+  return { deviceShutdown: true };
+}
+
+async function stopSession(id: string, caller: AgentIdentity | null): Promise<Response> {
+  const session = loadState().sessions.find((candidate) => candidate.id === id);
   if (!session) return errorResponse("Unknown fleet session", 404);
-  await stopManagedMetro(session);
-  if (sessionPlatform(session) === "android")
-    await removeLaneReverse(session).catch(() => undefined);
-  state.sessions = state.sessions.filter((candidate) => candidate.id !== id);
-  saveState(state);
-  invalidateStatus();
-  return json({ stopped: id });
+  if (
+    caller &&
+    session.owner &&
+    !sameAgent(caller, session.owner) &&
+    agentSessionAlive(session.owner)
+  ) {
+    return errorResponse(
+      `Lane ${id} belongs to ${session.owner.agent}:${session.owner.sessionId}`,
+      409,
+    );
+  }
+  return json({ stopped: id, ...(await stopLane(session)) });
+}
+
+type LaneAcquireJob = {
+  id: string;
+  status: "running" | "complete" | "failed";
+  startedAt: string;
+  result?: unknown;
+  error?: string;
+};
+const laneAcquireJobs = new Map<string, LaneAcquireJob>();
+
+async function laneDeviceCandidates(platform: DevicePlatform): Promise<LaneDeviceCandidate[]> {
+  const processes = await getProcesses();
+  if (platform === "android") {
+    const pool = PROJECT_CONFIG.lanes?.androidAvds;
+    const emulators = (await getEmulators(processes)).filter(
+      (emulator) => !pool || pool.includes(emulator.avd),
+    );
+    return emulators.map((emulator) => ({
+      id: emulator.avd,
+      name: emulator.displayName,
+      state: emulator.state,
+    }));
+  }
+  return iosLaneCandidates(
+    (await getSimulators(processes)).map((simulator) => ({
+      id: simulator.udid,
+      name: simulator.name,
+      state: simulator.state,
+      runtime: simulator.runtime,
+    })),
+  );
+}
+
+/** Every iOS device is taken, so the fleet adds one; it stays for later lanes to reuse. */
+async function createLaneSimulator(existing: LaneDeviceCandidate[]): Promise<LaneDeviceCandidate> {
+  const { runtimes } = (await getSimulatorCreationOptions()) as { runtimes: SimulatorRuntime[] };
+  const spec = newestIphoneSpec(runtimes);
+  if (!spec) throw new HttpError("No iOS runtime with an iPhone device type is installed", 409);
+  let index = 1;
+  while (existing.some((candidate) => candidate.name === `${spec.name} (simfleet ${index})`)) index += 1;
+  const name = `${spec.name} (simfleet ${index})`;
+  const udid = await createSimulator(name, spec.deviceTypeIdentifier, spec.runtimeIdentifier);
+  return { id: udid, name, state: "Shutdown" };
+}
+
+type AcquireInput = {
+  worktreePath: string;
+  platform: DevicePlatform;
+  environment: AppEnvironment;
+  deviceId?: string;
+  owner: AgentIdentity;
+};
+
+/**
+ * Picks a device and leases a port in one serialized step, so concurrent
+ * agents never race for either. The device boots outside the lock while
+ * Metro starts; the owner's claim keeps other lanes off it meanwhile.
+ */
+async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>> {
+  const reserved = await serializeSessionMutation(async () => {
+    const existing = activeLanes().find(
+      (lane) =>
+        lane.worktreePath === input.worktreePath &&
+        sessionPlatform(lane) === input.platform &&
+        lane.owner &&
+        sameAgent(lane.owner, input.owner),
+    );
+    if (existing && input.deviceId && existing.simulatorUdid !== input.deviceId) {
+      throw new HttpError(
+        `This worktree already has a ${input.platform} lane on ${existing.simulatorUdid}; run simfleet lane down first`,
+        409,
+      );
+    }
+    if (existing) return { session: existing, needsBoot: false, reused: true };
+    const lanes = activeLanes();
+    const candidates = (await laneDeviceCandidates(input.platform)).filter(
+      (candidate) => !input.deviceId || candidate.id === input.deviceId,
+    );
+    const picked = pickLaneDevice(
+      candidates,
+      input.owner,
+      (deviceId) => deviceHolders(deviceId, lanes),
+      (deviceId) => lanes.some((lane) => lane.simulatorUdid === deviceId),
+    );
+    const device =
+      picked ||
+      (input.platform === "ios" && !input.deviceId ? await createLaneSimulator(candidates) : null);
+    if (!device) {
+      throw new HttpError(
+        input.deviceId
+          ? `Device ${input.deviceId} is in use, held by another session, or booted outside the fleet`
+          : `No free ${input.platform} device: every one is in a lane, claimed, or booted outside the fleet. Create another AVD.`,
+        409,
+      );
+    }
+    const needsBoot = device.state === "Shutdown";
+    const session = await createLane({
+      worktreePath: input.worktreePath,
+      simulatorUdid: device.id,
+      platform: input.platform,
+      environment: input.environment,
+      mode: "debug",
+      owner: input.owner,
+      bootedByLane: needsBoot,
+    });
+    return { session, needsBoot, reused: false };
+  });
+  const { session } = reserved;
+  if (reserved.needsBoot) {
+    try {
+      if (input.platform === "android") {
+        await runEmulatorAction("boot", session.simulatorUdid, { headless: true });
+      } else {
+        await runSimulatorAction("boot", session.simulatorUdid);
+      }
+    } catch (error) {
+      await stopLane(session).catch(() => undefined);
+      throw error;
+    }
+  }
+  const metroReady = await waitForMetro(session, 120_000);
+  if (!metroReady) {
+    await stopLane(session).catch(() => undefined);
+    throw new Error(`Metro did not become ready on port ${session.port}; see ${session.logPath}`);
+  }
+  return {
+    lane: session,
+    laneId: session.id,
+    platform: input.platform,
+    deviceId: session.simulatorUdid,
+    ...(input.platform === "android" ? { serial: await serialForAvd(session.simulatorUdid) } : {}),
+    port: session.port,
+    metroUrl: `http://${FLEET_CONFIG.host}:${session.port}`,
+    reused: reserved.reused,
+    bootedByLane: Boolean(session.bootedByLane),
+  };
+}
+
+function startLaneAcquireJob(input: AcquireInput): LaneAcquireJob {
+  const job: LaneAcquireJob = {
+    id: `acquire-${input.platform}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    status: "running",
+    startedAt: new Date().toISOString(),
+  };
+  for (const [id, finished] of laneAcquireJobs) {
+    if (finished.status !== "running" && Date.now() - Date.parse(finished.startedAt) > 3_600_000) {
+      laneAcquireJobs.delete(id);
+    }
+  }
+  laneAcquireJobs.set(job.id, job);
+  void acquireLane(input).then(
+    (result) => {
+      job.status = "complete";
+      job.result = result;
+      invalidateStatus();
+    },
+    (error) => {
+      job.status = "failed";
+      job.error = error instanceof Error ? error.message : String(error);
+    },
+  );
+  return job;
+}
+
+let reapingLanes = false;
+let ownersMissingLastTick = new Set<string>();
+
+/** Lanes whose owning Claude session exited are torn down, device included; dead ownerless lanes are dropped. */
+async function reapOrphanedLanes(): Promise<void> {
+  if (reapingLanes) return;
+  reapingLanes = true;
+  try {
+    await stopOrphanedLanes();
+  } finally {
+    reapingLanes = false;
+  }
+}
+
+/**
+ * The Claude session registry is rewritten in place, so one read can miss a
+ * live session; an owner counts as gone only when two consecutive ticks miss it.
+ */
+async function stopOrphanedLanes(): Promise<void> {
+  const sessions = getAgentSessions();
+  const lanes = loadState().sessions;
+  const missingOwners = new Set(
+    lanes
+      .filter((lane) => lane.owner && !agentSessionAlive(lane.owner, sessions))
+      .map((lane) => lane.id),
+  );
+  const orphans = lanes.filter((lane) =>
+    lane.owner
+      ? missingOwners.has(lane.id) && ownersMissingLastTick.has(lane.id)
+      : !sessionIsActive(lane),
+  );
+  ownersMissingLastTick = missingOwners;
+  for (const lane of orphans) {
+    console.info(
+      `${new Date().toISOString()} [sim-fleet] lane-reaper`,
+      JSON.stringify({ event: "orphaned", laneId: lane.id, owner: lane.owner }),
+    );
+    await stopLane(lane).catch((error) =>
+      console.error("[sim-fleet] lane-reaper failed", lane.id, error),
+    );
+  }
 }
 
 async function waitForMetro(session: FleetSession, timeoutMs = 15_000): Promise<boolean> {
@@ -1248,13 +1574,16 @@ const server = Bun.serve<ControlSocketData>({
         if (request.method === "DELETE") {
           return json({ released: releaseAttachment(deviceId, agent, sessionId), deviceId });
         }
-        const attachment = recordAttachment({
-          deviceId,
-          platform,
-          agent,
-          sessionId,
-          source: "claim",
-          note: typeof input.note === "string" ? input.note.slice(0, 200) : undefined,
+        const attachment = await serializeSessionMutation(async () => {
+          assertDeviceFree(deviceId, { agent, sessionId });
+          return recordAttachment({
+            deviceId,
+            platform,
+            agent,
+            sessionId,
+            source: "claim",
+            note: typeof input.note === "string" ? input.note.slice(0, 200) : undefined,
+          });
         });
         return json({ attachment }, { status: 201 });
       }
@@ -1413,6 +1742,41 @@ const server = Bun.serve<ControlSocketData>({
         await sendSimulatorInput(inputMatch[1], input);
         return json({ ok: true, inputKind: input.kind, simulatorUdid: inputMatch[1] });
       }
+      if (request.method === "POST" && url.pathname === "/api/v1/lanes/acquire") {
+        const input = await body(request);
+        const owner = requestIdentity(request);
+        if (!owner) {
+          return errorResponse(
+            `Lanes are acquired by an agent session; send ${AGENT_HEADER} and ${SESSION_HEADER}`,
+          );
+        }
+        const environment = input.environment ?? "development";
+        if (
+          typeof input.worktreePath !== "string" ||
+          (input.platform !== "ios" && input.platform !== "android") ||
+          !isAppEnvironment(environment) ||
+          (input.deviceId !== undefined && typeof input.deviceId !== "string")
+        ) {
+          return errorResponse("worktreePath and platform=ios|android are required");
+        }
+        const job = startLaneAcquireJob({
+          worktreePath: input.worktreePath,
+          platform: input.platform,
+          environment,
+          deviceId: input.deviceId,
+          owner,
+        });
+        return json(
+          { job, pollUrl: `/api/v1/lanes/acquire-jobs/${encodeURIComponent(job.id)}` },
+          { status: 202 },
+        );
+      }
+      const acquireJobMatch = url.pathname.match(/^\/api\/v1\/lanes\/acquire-jobs\/([^/]+)$/);
+      if (request.method === "GET" && acquireJobMatch) {
+        const job = laneAcquireJobs.get(decodeURIComponent(acquireJobMatch[1]));
+        if (!job) return errorResponse("Unknown lane acquire job", 404);
+        return json({ job });
+      }
       if (
         request.method === "POST" &&
         (url.pathname === "/api/sessions" || url.pathname === "/api/v1/lanes")
@@ -1424,7 +1788,7 @@ const server = Bun.serve<ControlSocketData>({
       );
       if (request.method === "POST" && sessionMatch) {
         if (sessionMatch[2] === "stop") {
-          return await serializeSessionMutation(() => stopSession(sessionMatch[1]));
+          return await stopSession(sessionMatch[1], requestIdentity(request));
         }
         if (sessionMatch[2] === "launch") {
           const session = loadState().sessions.find(
@@ -1642,6 +2006,9 @@ if (autoSlimEnabled) {
   void autoSlimTick();
   setInterval(() => void autoSlimTick(), 15_000);
 }
+
+void reapOrphanedLanes();
+setInterval(() => void reapOrphanedLanes(), 15_000);
 
 // The menu-bar icon follows the server's lifetime; SIM_FLEET_TRAY=0 disables it.
 if (process.platform === "darwin" && process.env.SIM_FLEET_TRAY !== "0") {

@@ -8,6 +8,7 @@ export const BUILD_MODES = ["debug", "release"] as const;
 
 export type AppEnvironment = (typeof APP_ENVIRONMENTS)[number];
 export type BuildMode = (typeof BUILD_MODES)[number];
+export type Framework = "expo" | "react-native";
 
 type Variant = {
   appName: string;
@@ -32,6 +33,8 @@ type EnvTemplate = Record<string, string>;
 export type ProjectConfigFile = {
   schemaVersion: 1;
   projectName: string;
+  /** "react-native" runs Metro through the React Native CLI and launches without a dev client (default "expo"). */
+  framework?: Framework;
   nativeAuth?: {
     provider: string;
     allowedAppIdentifiers: string[];
@@ -69,6 +72,10 @@ export type ProjectConfigFile = {
     /** Home-directory entries surfaced as extra checkouts when their name has one of these prefixes. */
     legacyHomePrefixes?: string[];
   };
+  lanes?: {
+    /** AVDs `lane up android` may boot; defaults to every installed AVD. */
+    androidAvds?: string[];
+  };
   android?: {
     /** Launcher activity; defaults to the package's resolved launcher. */
     activity?: string;
@@ -105,6 +112,8 @@ export function resolveProjectRoot(start: string): string {
     if (hasProjectConfig(directory)) break;
     const parent = path.dirname(directory);
     if (parent === directory) {
+      const main = mainCheckoutFor(start);
+      if (main && hasProjectConfig(main)) return main;
       throw new Error(
         `No ${PROJECT_CONFIG_RELATIVE_PATH} found in ${start} or its parents. ` +
           "Run simfleet from a project that declares one, or set SIM_FLEET_PROJECT_ROOT.",
@@ -152,6 +161,7 @@ export function loadProjectConfig(projectRoot: string): ProjectConfigFile {
 export const PROJECT_ROOT = resolveProjectRoot(process.env.SIM_FLEET_PROJECT_ROOT || process.cwd());
 const projectConfig = loadProjectConfig(PROJECT_ROOT);
 export const PROJECT_CONFIG = projectConfig;
+export const FRAMEWORK: Framework = projectConfig.framework || "expo";
 
 /**
  * Native shells are shared by every runtime environment. Environment-specific

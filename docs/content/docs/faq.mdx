@@ -26,9 +26,8 @@ Claims and lane allocations are separate; a claim is not a hard device lock.
 
 ## Can I use simfleet with bare React Native without Expo?
 
-The fleet dashboard and device controls can be used independently of Expo. However, in v0.1.0,
-lane startup invokes the project's Expo CLI to start Metro, and the native build workflow also
-requires Expo. Those paths do not have a non-Expo React Native fallback.
+Yes, for lanes. Set `"framework": "react-native"` in `.sim-fleet/project.json`: lanes start Metro
+with the React Native CLI, iOS launches point the app at the lane through `RCT_jsLocation`, and
+Android launches pin the app's `debug_http_host` to the lane port. Build and install the app with
+the React Native CLI (`--no-packager`); the native build cache still requires Expo.
 
-Do not treat dashboard compatibility as support for the full lane and native-build workflow on
-a bare React Native project without Expo.

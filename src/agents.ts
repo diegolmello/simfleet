@@ -5,6 +5,7 @@ import { Database } from "bun:sqlite";
 import {
   loadState,
   updateState,
+  type AgentIdentity,
   type DeviceAttachment,
   type DevicePlatform,
   type FleetSession,
@@ -204,6 +205,40 @@ export function releaseAttachment(deviceId: string, agent: string, sessionId: st
     removed = state.attachments.length !== before;
   });
   return removed;
+}
+
+export function sameAgent(left: AgentIdentity, right: AgentIdentity): boolean {
+  return left.agent === right.agent && left.sessionId === right.sessionId;
+}
+
+/** Claude sessions are live while their process runs; other agents have no liveness signal. */
+export function agentSessionAlive(identity: AgentIdentity, sessions = getAgentSessions()): boolean {
+  if (identity.agent !== "claude") return true;
+  return sessions.some(
+    (session) => session.kind === "claude" && session.sessionId === identity.sessionId,
+  );
+}
+
+/**
+ * Agent sessions that hold a device exclusively: live explicit claims and the
+ * owners of active lanes. A lane without an owner predates ownership and is
+ * held by an unknown session.
+ */
+export function deviceHolders(
+  deviceId: string,
+  activeLanes: FleetSession[],
+  sessions = getAgentSessions(),
+): AgentIdentity[] {
+  const claims = (loadState().attachments || []).filter(
+    (attachment) =>
+      attachment.deviceId === deviceId &&
+      attachment.source === "claim" &&
+      attachmentAlive(attachment, sessions),
+  );
+  const laneOwners = activeLanes
+    .filter((lane) => lane.simulatorUdid === deviceId)
+    .map((lane) => lane.owner || { agent: "unknown", sessionId: lane.id });
+  return [...claims, ...laneOwners].map(({ agent, sessionId }) => ({ agent, sessionId }));
 }
 
 /** Returns agents attached to each device id and prunes expired attachments. */

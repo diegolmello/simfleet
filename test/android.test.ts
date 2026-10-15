@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isAvdName, parseUiAutomatorXml } from "../src/android";
+import { isAvdName, parseUiAutomatorXml, withDebugHttpHost } from "../src/android";
 import { androidPackageFor, projectBundleEnv } from "../src/config";
 
 describe("android support", () => {
@@ -35,5 +35,27 @@ describe("android support", () => {
       METRO_PORT_ECHO: "8201",
       APP_VARIANT: "dev",
     });
+  });
+});
+
+describe("React Native Metro host pinning", () => {
+  test("creates the preferences file when the app has none", () => {
+    expect(withDebugHttpHost(null, "localhost:8102")).toContain(
+      '<map><string name="debug_http_host">localhost:8102</string></map>',
+    );
+  });
+
+  test("replaces an existing host and keeps other preferences", () => {
+    const xml = `<map>\n<boolean name="js_dev_mode_debug" value="true" />\n<string name="debug_http_host">10.0.2.2:8081</string>\n</map>`;
+    const updated = withDebugHttpHost(xml, "localhost:8102");
+    expect(updated).toContain('<string name="debug_http_host">localhost:8102</string>');
+    expect(updated).toContain('<boolean name="js_dev_mode_debug" value="true" />');
+    expect(updated).not.toContain("10.0.2.2");
+  });
+
+  test("adds the host to existing preferences", () => {
+    expect(withDebugHttpHost('<map>\n<boolean name="a" value="true" />\n</map>', "localhost:8100")).toBe(
+      '<map>\n<boolean name="a" value="true" />\n<string name="debug_http_host">localhost:8100</string></map>',
+    );
   });
 });

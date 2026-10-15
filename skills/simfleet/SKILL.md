@@ -46,10 +46,12 @@ the HTTP/WebSocket contract.
   boot fleet devices with `xcrun simctl boot`, Xcode, Android Studio, or another tool's boot command.
   The server auto-slims strays (Android live; iOS only in its first minutes, because SimSlim reboots).
   Use `--stock`, `sim restore`, or `emu restore` only on explicit request, and `slim` afterwards.
+- **Get devices and ports from `simfleet lane up`.** Do not boot or pick devices yourself when a lane
+  is all you need.
 - **Claim what you hold.** Every CLI call from a Claude Code or Codex session is attributed to the
   device it touches. Run `simfleet claim <udid-or-avd> "what you are doing"` before a long task and
-  `simfleet release <udid-or-avd>` when done. Never drive a device another live session has claimed
-  (check `simfleet agents`).
+  `simfleet release <udid-or-avd>` when done. Claims are exclusive: claiming or starting a lane on a
+  device another live session holds fails with 409.
 - **Lanes own ports.** A debug lane leases its Metro port from the environment's range; release lanes
   embed JS and have no Metro. Never pick ports by hand, hash branch names into ports, or kill an
   unknown Node/Metro process — inspect `ports`/`status` and stop the owning lane.
@@ -59,26 +61,38 @@ the HTTP/WebSocket contract.
   only when native inputs changed, and only through `native plan` / `native ensure` (fingerprinted,
   single-flight, shared across agents) — never `expo run:ios`, CocoaPods, or Xcode directly.
 - Work in existing worktrees. Create one only when asked, via `simfleet worktree create`.
-- Stop only lanes you started.
+- Stop only lanes you started; stopping another live session's lane fails with 409.
 
 ## Run a worktree on a device
 
+One command gives this session a device and a Metro port nobody else holds:
+
 ```bash
-simfleet status && simfleet ports                          # 1. inspect ownership first
-simfleet sim boot <udid>                                   # 2. or: simfleet emu boot <avd>
-simfleet claim <udid> "testing checkout on feature-x"      # 3.
-simfleet native plan <abs-worktree> debug <udid>           # 4. iOS: expect a cache hit for JS-only work
-simfleet native ensure <abs-worktree> <udid> debug
-simfleet lane start <abs-worktree> <udid-or-avd> [environment] [debug|release]   # 5.
-simfleet lane launch <lane-id>                             # 6. waits for Metro health
-simfleet lane open-url <lane-id> <path-or-url>             #    uses the mode's scheme
+simfleet lane up ios                    # or: simfleet lane up android  [environment] [deviceId]
 ```
 
-Lane creation fails rather than stealing a worktree, device, or occupied port. If launch reports Metro
-not ready, read `simfleet lane log <lane-id>` and fix the actual Metro error while keeping the lease.
+Run it from inside the worktree. It starts the server if needed, picks a device no other session holds
+(a shut-down one, or one this session already claims; on iOS it creates a fresh iPhone when every one
+is taken), claims it, leases a Metro port, starts Metro, boots the device slim, and prints JSON with
+`laneId`, `deviceId` (`serial` on Android), `port`, and `metroUrl`. Running it again returns the same
+lane. It never takes a device another session holds or one booted outside the fleet.
 
-Parallel agents each own exactly one worktree, device, and lane; `native ensure` may be called
-concurrently (one build, everyone reuses it).
+Then install the app on that device if it is missing, and launch it against the lane's Metro:
+
+```bash
+simfleet lane launch <lane-id>          # points the app at the lane's Metro and (re)starts it
+simfleet lane open-url <lane-id> <path-or-url>
+```
+
+- Expo projects: build natively only through `native plan` / `native ensure`.
+- `framework: "react-native"` projects: build with the React Native CLI against the lane device and
+  without its packager, e.g. `react-native run-ios --udid <deviceId> --no-packager` or
+  `react-native run-android --deviceId <serial> --no-packager`, then `lane launch`. Never start
+  Metro yourself; the lane's Metro is the only one this worktree should use.
+
+If launch reports Metro not ready, read `simfleet lane log <lane-id>` and fix the actual Metro error
+while keeping the lease. `lane start <abs-worktree> <udid-or-avd>` remains for a device you picked and
+booted yourself.
 
 ## Drive a device
 
@@ -98,16 +112,20 @@ simfleet emu screenshot <avd> /abs/out.png
 ```
 
 Android devices are addressed by AVD name (the `emulator-5554` serial only exists while running).
-Android lanes are debug-only; `lane launch` sets up `adb reverse` and opens the dev client, which must
-already be installed.
+Android lanes are debug-only; `lane launch` sets up `adb reverse` and opens the dev client (or, for
+`framework: "react-native"`, pins the app's Metro host to the lane port), which must already be installed.
 
 ## Stop
 
+Release everything as soon as the device is no longer needed:
+
 ```bash
-simfleet lane stop <lane-id>
-simfleet release <udid-or-avd>
-simfleet sim shutdown <udid> | simfleet emu shutdown <avd>     # only devices you booted
+simfleet lane down                      # every lane of this session: Metro, port, claim, and the device it booted
+simfleet lane down <lane-id>            # one lane
 ```
+
+Lanes whose Claude Code session exits are torn down automatically, but do not rely on it: run
+`lane down` when the work is done.
 
 ## Report
 

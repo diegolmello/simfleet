@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PROJECT_CONFIG, androidPackageFor, getVariant } from "./config";
+import { FRAMEWORK, PROJECT_CONFIG, androidPackageFor, getVariant } from "./config";
 import type { FleetSession } from "./state";
 import { run } from "./system";
 
@@ -714,6 +714,67 @@ export async function removeLaneReverse(session: FleetSession): Promise<void> {
   await adb(toolchain.adbPath, ["-s", serial, "reverse", "--remove", `tcp:${session.port}`], 5_000);
 }
 
+const DEBUG_HTTP_HOST_PATTERN = /<string name="debug_http_host">[^<]*<\/string>/;
+
+/**
+ * Sets React Native's dev-settings bundler host in the app's default shared
+ * preferences. Without it an emulator build asks 10.0.2.2:8081, the host's
+ * 8081, which bypasses `adb reverse` and reaches whichever Metro owns 8081.
+ */
+export function withDebugHttpHost(preferencesXml: string | null, host: string): string {
+  const entry = `<string name="debug_http_host">${host}</string>`;
+  if (preferencesXml && DEBUG_HTTP_HOST_PATTERN.test(preferencesXml)) {
+    return preferencesXml.replace(DEBUG_HTTP_HOST_PATTERN, entry);
+  }
+  if (preferencesXml?.includes("</map>")) return preferencesXml.replace("</map>", `${entry}</map>`);
+  if (preferencesXml?.includes("<map />")) return preferencesXml.replace("<map />", `<map>${entry}</map>`);
+  return `<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>${entry}</map>\n`;
+}
+
+async function pinDebugHttpHost(
+  adbPath: string,
+  serial: string,
+  packageName: string,
+  port: number,
+): Promise<void> {
+  const file = `shared_prefs/${packageName}_preferences.xml`;
+  const current = await adb(adbPath, ["-s", serial, "shell", `run-as ${packageName} cat ${file}`]);
+  const updated = withDebugHttpHost(
+    current.exitCode === 0 && current.stdout.includes("<map") ? current.stdout : null,
+    `localhost:${port}`,
+  );
+  const encoded = Buffer.from(updated).toString("base64");
+  const write = await adb(adbPath, [
+    "-s",
+    serial,
+    "shell",
+    `run-as ${packageName} sh -c 'mkdir -p shared_prefs && echo ${encoded} | base64 -d > ${file}'`,
+  ]);
+  if (write.exitCode !== 0) throw commandError(write, "Could not set the app's Metro host");
+}
+
+async function launcherComponent(adbPath: string, serial: string, packageName: string): Promise<string> {
+  const configured = PROJECT_CONFIG.android?.activity;
+  if (configured) return configured.includes("/") ? configured : `${packageName}/${configured}`;
+  const resolved = await adb(adbPath, [
+    "-s",
+    serial,
+    "shell",
+    "cmd",
+    "package",
+    "resolve-activity",
+    "--brief",
+    "-c",
+    "android.intent.category.LAUNCHER",
+    packageName,
+  ]);
+  const component = resolved.stdout.trim().split("\n").pop()?.trim();
+  if (!component?.includes("/")) {
+    throw new DeviceStateError(`${packageName} has no launcher activity on ${serial}`);
+  }
+  return component;
+}
+
 /**
  * Chooses the deep-link scheme the installed client actually registers: the
  * configured scheme, then Expo's `exp+<slug>` dev-launcher scheme, then legacy
@@ -753,7 +814,7 @@ async function devClientScheme(
  */
 export async function configureAndLaunchAndroid(
   session: FleetSession,
-): Promise<{ serial: string; package: string; scheme: string }> {
+): Promise<{ serial: string; package: string; scheme: string | null }> {
   if (session.port === null) throw new Error("A debug lane requires a Metro port");
   const { adbPath, serial } = await requireSerial(session.simulatorUdid);
   const packageName = androidPackageFor(session.mode);
@@ -772,6 +833,15 @@ export async function configureAndLaunchAndroid(
   ]);
   if (reverse.exitCode !== 0) throw commandError(reverse, "adb reverse failed");
   await adb(adbPath, ["-s", serial, "shell", "am", "force-stop", packageName]);
+  if (FRAMEWORK === "react-native") {
+    await pinDebugHttpHost(adbPath, serial, packageName, session.port);
+    const component = await launcherComponent(adbPath, serial, packageName);
+    const launch = await adb(adbPath, ["-s", serial, "shell", "am", "start", "-W", "-n", component]);
+    if (launch.exitCode !== 0 || /Error:/.test(launch.stdout)) {
+      throw Object.assign(commandError(launch, "Android launch failed"), { status: 409 });
+    }
+    return { serial, package: packageName, scheme: null };
+  }
   const scheme = await devClientScheme(adbPath, serial, packageName, session);
   const bundleUrl = encodeURIComponent(`http://127.0.0.1:${session.port}`);
   const launch = await adb(adbPath, [
