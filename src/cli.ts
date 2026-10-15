@@ -75,8 +75,9 @@ function usage(): never {
   simfleet sim rotate <udid> <orientation>
   simfleet sim open-url <udid> <url>
   simfleet sim shake <udid>
-  simfleet lane up [ios|android] [environment] [deviceId]
-                                      lease a free device + Metro port for this worktree and session
+  simfleet lane up [ios|android] [environment] [deviceId] [--stock]
+                                      lease a free device + Metro port for this worktree and session;
+                                      --stock uses an unslimmed device (push, photos, TalkBack, ...)
   simfleet lane down [laneId]         stop this session's lanes (Metro, claim, device it booted)
   simfleet lane list
   simfleet lane start <worktreePath> <udid> [environment] [mode] [preferredPort]
@@ -336,7 +337,10 @@ async function main(): Promise<unknown> {
   if (domain === "lane") {
     if (command === "list") return request("/api/v1/lanes");
     if (command === "up") {
-      const [platform = "ios", environment = "development", deviceId] = rest;
+      const stock = rest.includes("--stock");
+      const [platform = "ios", environment = "development", deviceId] = rest.filter(
+        (argument) => argument !== "--stock",
+      );
       if (platform !== "ios" && platform !== "android") usage();
       if (!callerIdentity()) {
         throw new Error("Could not detect the calling agent session; set SIMFLEET_AGENT and SIMFLEET_SESSION_ID");
@@ -347,6 +351,7 @@ async function main(): Promise<unknown> {
           platform,
           environment,
           deviceId,
+          stock,
         }),
         "Lane acquire failed",
       );

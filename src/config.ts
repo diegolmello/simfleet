@@ -75,6 +75,8 @@ export type ProjectConfigFile = {
   lanes?: {
     /** AVDs `lane up android` may boot; defaults to every installed AVD. */
     androidAvds?: string[];
+    /** Stock AVDs `lane up android --stock` may boot; never slimmed. */
+    androidStockAvds?: string[];
   };
   android?: {
     /** Launcher activity; defaults to the package's resolved launcher. */

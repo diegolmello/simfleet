@@ -188,7 +188,10 @@ worktrees to their main checkout (override with `SIM_FLEET_PROJECT_ROOT`).
   },
   // Everything below is optional.
   "framework": "expo",                                          // or "react-native" for bare RN (no dev client)
-  "lanes": { "androidAvds": ["Pixel_8_API_35"] },               // AVDs `lane up android` may boot
+  "lanes": {                                                    // AVDs `lane up android [--stock]` may boot
+    "androidAvds": ["Pixel_8_API_35"],
+    "androidStockAvds": ["Pixel_8_API_35_Stock"]
+  },
   "nativeAuth": { "provider": "your-auth-provider", "allowedAppIdentifiers": ["com.example.app.dev", "com.example.app"] },
   "simslimProfile": ".simslim/profile.json",
   "autoSlim": true,

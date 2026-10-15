@@ -23,6 +23,8 @@ export type FleetSession = {
   owner?: AgentIdentity;
   /** The lane booted its device, so stopping the lane shuts the device down. */
   bootedByLane?: boolean;
+  /** The lane runs on a stock (unslimmed) device. */
+  stock?: boolean;
 };
 
 export type AgentIdentity = { agent: string; sessionId: string };

@@ -41,7 +41,7 @@ the HTTP/WebSocket contract.
 
 ## Rules
 
-- **Devices are always slim unless the user explicitly asks for stock.** Boot with
+- **Devices are always slim unless the user or the feature needs stock** (`lane up --stock`). Boot with
   `simfleet sim boot <udid>` / `simfleet emu boot <avd>`; both apply and verify the slim profile. Do not
   boot fleet devices with `xcrun simctl boot`, Xcode, Android Studio, or another tool's boot command.
   The server auto-slims strays (Android live; iOS only in its first minutes, because SimSlim reboots).
@@ -76,6 +76,12 @@ Run it from inside the worktree. It starts the server if needed, picks a device 
 is taken), claims it, leases a Metro port, starts Metro, boots the device slim, and prints JSON with
 `laneId`, `deviceId` (`serial` on Android), `port`, and `metroUrl`. Running it again returns the same
 lane. It never takes a device another session holds or one booted outside the fleet.
+
+Add `--stock` when the feature needs what slim disables (remote push, universal links, photos,
+Keychain, contacts, widgets, Siri; on Android camera, TalkBack/TTS, calendar). Stock and slim devices
+are separate pools and a lane never converts one into the other: iOS stock lanes reuse simulators the
+fleet booted stock (or create one), Android stock lanes boot only `lanes.androidStockAvds`. If a
+feature fails only on a slim device, re-check on a `--stock` lane before calling it an app bug.
 
 Then install the app on that device if it is missing, and launch it against the lane's Metro:
 
