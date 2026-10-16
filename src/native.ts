@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
 import {
   FLEET_CONFIG,
+  FRAMEWORK,
   NATIVE_SHELLS,
   PROJECT_CONFIG,
   projectBundleEnv,
@@ -167,14 +168,111 @@ async function runLoggedStep(
   });
 }
 
+type XcodeTarget = { workspace: string; scheme: string };
+
+function appProjectName(iosDirectory: string): string {
+  const projectName = fs
+    .readdirSync(iosDirectory)
+    .find((entry) => entry.endsWith(".xcodeproj") && !entry.startsWith("Pods"))
+    ?.replace(/\.xcodeproj$/, "");
+  if (!projectName) throw new Error(`Could not find the iOS app project in ${iosDirectory}`);
+  return projectName;
+}
+
+function sharedSchemes(iosDirectory: string, projectName: string): string[] {
+  const schemeDirectory = path.join(
+    iosDirectory,
+    `${projectName}.xcodeproj`,
+    "xcshareddata",
+    "xcschemes",
+  );
+  if (!fs.existsSync(schemeDirectory)) return [];
+  return fs
+    .readdirSync(schemeDirectory)
+    .filter((entry) => entry.endsWith(".xcscheme"))
+    .map((entry) => entry.replace(/\.xcscheme$/, ""));
+}
+
+async function prepareExpoProject(
+  worktreePath: string,
+  environment: NodeJS.ProcessEnv,
+  log: number,
+  logPath: string,
+): Promise<XcodeTarget> {
+  const expo = path.join(worktreePath, "node_modules", ".bin", "expo");
+  if (!fs.existsSync(expo)) throw new Error(`Expo CLI is missing in ${worktreePath}/node_modules`);
+  // A native cache miss must regenerate the managed iOS project and run the
+  // config-plugin/post-install pipeline. Cache hits skip all three steps.
+  const prebuildExitCode = await runLoggedStep(
+    expo,
+    ["prebuild", "--platform", "ios", "--no-install"],
+    worktreePath,
+    environment,
+    log,
+  );
+  if (prebuildExitCode !== 0) {
+    throw new Error(`iOS prebuild failed with exit ${prebuildExitCode}; see ${logPath}`);
+  }
+  const iosDirectory = path.join(worktreePath, "ios");
+  const podsExitCode = await runLoggedStep("pod", ["install"], iosDirectory, environment, log);
+  if (podsExitCode !== 0) {
+    throw new Error(`CocoaPods install failed with exit ${podsExitCode}; see ${logPath}`);
+  }
+  const projectName = appProjectName(iosDirectory);
+  const workspace = path.join(iosDirectory, `${projectName}.xcworkspace`);
+  const [scheme] = sharedSchemes(iosDirectory, projectName);
+  if (!scheme || !fs.existsSync(workspace)) {
+    throw new Error(`Could not resolve the generated iOS workspace and scheme in ${iosDirectory}`);
+  }
+  return { workspace, scheme };
+}
+
+function podsInSync(iosDirectory: string): boolean {
+  const lockfile = path.join(iosDirectory, "Podfile.lock");
+  const manifest = path.join(iosDirectory, "Pods", "Manifest.lock");
+  return (
+    fs.existsSync(lockfile) &&
+    fs.existsSync(manifest) &&
+    fs.readFileSync(lockfile).equals(fs.readFileSync(manifest))
+  );
+}
+
+/** Bare React Native projects own their ios/ directory, so it is built as checked in. */
+async function prepareBareProject(
+  worktreePath: string,
+  mode: BuildMode,
+  environment: NodeJS.ProcessEnv,
+  log: number,
+  logPath: string,
+): Promise<XcodeTarget> {
+  const iosDirectory = path.join(worktreePath, "ios");
+  if (!podsInSync(iosDirectory)) {
+    const [executable, args] = fs.existsSync(path.join(worktreePath, "Gemfile"))
+      ? ["bundle", ["exec", "pod", "install", "--project-directory=ios"]]
+      : ["pod", ["install", "--project-directory=ios"]];
+    const podsExitCode = await runLoggedStep(executable, args, worktreePath, environment, log);
+    if (podsExitCode !== 0) {
+      throw new Error(`CocoaPods install failed with exit ${podsExitCode}; see ${logPath}`);
+    }
+  }
+  const projectName = appProjectName(iosDirectory);
+  const workspace = path.join(iosDirectory, `${projectName}.xcworkspace`);
+  const scheme = NATIVE_SHELLS[mode].xcodeScheme ?? projectName;
+  if (!fs.existsSync(workspace)) throw new Error(`iOS workspace is missing: ${workspace}`);
+  if (!sharedSchemes(iosDirectory, projectName).includes(scheme)) {
+    throw new Error(
+      `Shared scheme "${scheme}" not found in ${projectName}.xcodeproj; set nativeShells.${mode}.xcodeScheme`,
+    );
+  }
+  return { workspace, scheme };
+}
+
 async function buildNativeShell(
   worktreePath: string,
   simulatorUdid: string,
   mode: BuildMode,
   fingerprint: string,
 ): Promise<string> {
-  const expo = path.join(worktreePath, "node_modules", ".bin", "expo");
-  if (!fs.existsSync(expo)) throw new Error(`Expo CLI is missing in ${worktreePath}/node_modules`);
   const configuration = configurationFor(mode);
   const context: NativeContext = {
     platform: "ios",
@@ -196,51 +294,10 @@ async function buildNativeShell(
   const logPath = path.join(logsDirectory, `${mode}-${Date.now().toString(36)}.log`);
   const log = fs.openSync(logPath, "a");
   try {
-    // A native cache miss must regenerate the managed iOS project and run the
-    // config-plugin/post-install pipeline. Cache hits skip all three steps.
-    const prebuildExitCode = await runLoggedStep(
-      expo,
-      ["prebuild", "--platform", "ios", "--no-install"],
-      worktreePath,
-      environment,
-      log,
-    );
-    if (prebuildExitCode !== 0) {
-      throw new Error(`iOS prebuild failed with exit ${prebuildExitCode}; see ${logPath}`);
-    }
-    const podsExitCode = await runLoggedStep(
-      "pod",
-      ["install"],
-      path.join(worktreePath, "ios"),
-      environment,
-      log,
-    );
-    if (podsExitCode !== 0) {
-      throw new Error(`CocoaPods install failed with exit ${podsExitCode}; see ${logPath}`);
-    }
-    const iosDirectory = path.join(worktreePath, "ios");
-    const projectName = fs
-      .readdirSync(iosDirectory)
-      .find((entry) => entry.endsWith(".xcodeproj") && !entry.startsWith("Pods"))
-      ?.replace(/\.xcodeproj$/, "");
-    if (!projectName)
-      throw new Error(`Could not find the generated iOS app project in ${iosDirectory}`);
-    const workspace = path.join(iosDirectory, `${projectName}.xcworkspace`);
-    const schemeDirectory = path.join(
-      iosDirectory,
-      `${projectName}.xcodeproj`,
-      "xcshareddata",
-      "xcschemes",
-    );
-    const scheme = fs
-      .readdirSync(schemeDirectory)
-      .find((entry) => entry.endsWith(".xcscheme"))
-      ?.replace(/\.xcscheme$/, "");
-    if (!scheme || !fs.existsSync(workspace)) {
-      throw new Error(
-        `Could not resolve the generated iOS workspace and scheme in ${iosDirectory}`,
-      );
-    }
+    const { workspace, scheme } =
+      FRAMEWORK === "react-native"
+        ? await prepareBareProject(worktreePath, mode, environment, log, logPath)
+        : await prepareExpoProject(worktreePath, environment, log, logPath);
     const xcodeArgs = [
       "-workspace",
       workspace,
@@ -276,8 +333,14 @@ async function buildNativeShell(
     const settings = JSON.parse(settingsResult.stdout) as Array<{
       buildSettings?: Record<string, string>;
     }>;
-    const appSettings = settings.find(({ buildSettings }) =>
+    const appTargets = settings.filter(({ buildSettings }) =>
       (buildSettings?.FULL_PRODUCT_NAME || "").endsWith(".app"),
+    );
+    const appSettings = (
+      appTargets.find(
+        ({ buildSettings }) =>
+          buildSettings?.PRODUCT_BUNDLE_IDENTIFIER === NATIVE_SHELLS[mode].bundleId,
+      ) ?? appTargets[0]
     )?.buildSettings;
     const buildPath = appSettings
       ? path.join(appSettings.TARGET_BUILD_DIR, appSettings.FULL_PRODUCT_NAME)

@@ -22,6 +22,8 @@ type NativeShell = Omit<Variant, "portRange"> & {
   legacySchemes?: string[];
   /** Android application ID when it differs from the iOS bundle identifier. */
   androidPackage?: string;
+  /** Shared Xcode scheme for bare React Native builds; defaults to the app project name. */
+  xcodeScheme?: string;
 };
 
 /**
