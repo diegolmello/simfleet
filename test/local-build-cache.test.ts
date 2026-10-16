@@ -141,6 +141,26 @@ describe("local Expo native build cache", () => {
     expect(fs.readFileSync(path.join(hit!, "Example"), "utf8")).toBe("binary");
   });
 
+  test("publishes and resolves an Android apk", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-cache-test-"));
+    temporaryRoots.push(root);
+    const sourceApk = path.join(root, "source", "app-debug.apk");
+    fs.mkdirSync(path.dirname(sourceApk), { recursive: true });
+    fs.writeFileSync(sourceApk, "apk-bytes");
+    const context = {
+      platform: "android",
+      fingerprintHash: "native-inputs",
+      projectRoot: "/project-a",
+      runOptions: { configuration: "Debug" },
+    };
+
+    await provider.uploadBuildCache({ ...context, buildPath: sourceApk }, { cacheDirectory: root });
+    const hit = await provider.resolveBuildCache(context, { cacheDirectory: root });
+
+    expect(hit).toEndWith("app-debug.apk");
+    expect(fs.readFileSync(hit!, "utf8")).toBe("apk-bytes");
+  });
+
   test("a miss claims the fingerprint for one builder", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-cache-test-"));
     temporaryRoots.push(root);

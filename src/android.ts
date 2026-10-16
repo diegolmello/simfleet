@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -245,6 +246,55 @@ export function listInstalledAvds(): InstalledAvd[] {
 
 async function adb(adbPath: string, args: string[], timeoutMs = 15_000) {
   return run(adbPath, args, { timeoutMs });
+}
+
+async function installedApkPath(
+  adbPath: string,
+  serial: string,
+  packageName: string,
+): Promise<string | null> {
+  const result = await adb(adbPath, ["-s", serial, "shell", "pm", "path", packageName]);
+  const basePath = result.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line.startsWith("package:") && line.endsWith("base.apk"));
+  return result.exitCode === 0 && basePath ? basePath.slice("package:".length) : null;
+}
+
+export async function androidPackageInstalled(serial: string, packageName: string): Promise<boolean> {
+  const { adbPath } = await toolchainOrThrow();
+  return (await installedApkPath(adbPath, serial, packageName)) !== null;
+}
+
+export async function installedApkMatches(
+  serial: string,
+  packageName: string,
+  apkPath: string,
+): Promise<boolean> {
+  const { adbPath } = await toolchainOrThrow();
+  const installedPath = await installedApkPath(adbPath, serial, packageName);
+  if (!installedPath) return false;
+  const installed = await adb(adbPath, ["-s", serial, "shell", "sha256sum", installedPath]);
+  const installedDigest = installed.stdout.trim().split(/\s+/)[0];
+  const localDigest = crypto.createHash("sha256").update(fs.readFileSync(apkPath)).digest("hex");
+  return installed.exitCode === 0 && installedDigest === localDigest;
+}
+
+/** A differently signed copy cannot be updated in place, so it is replaced. */
+export async function installApk(
+  serial: string,
+  packageName: string,
+  apkPath: string,
+): Promise<void> {
+  const { adbPath } = await toolchainOrThrow();
+  let result = await adb(adbPath, ["-s", serial, "install", "-r", apkPath], 300_000);
+  if (`${result.stdout}${result.stderr}`.includes("INSTALL_FAILED_UPDATE_INCOMPATIBLE")) {
+    await adb(adbPath, ["-s", serial, "uninstall", packageName], 60_000);
+    result = await adb(adbPath, ["-s", serial, "install", apkPath], 300_000);
+  }
+  if (result.exitCode !== 0 || !result.stdout.includes("Success")) {
+    throw new Error(result.stderr.trim() || result.stdout.trim() || `Could not install ${apkPath}`);
+  }
 }
 
 type RunningEmulator = {

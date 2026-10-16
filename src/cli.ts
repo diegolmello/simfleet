@@ -60,8 +60,8 @@ function usage(): never {
   simfleet emu open-url <avd> <url>
   simfleet emu dev-menu <avd>
   simfleet worktree create <name> <branch> [startPoint]
-  simfleet native plan <worktreePath> <debug|release> [simulatorUdid]
-  simfleet native ensure <worktreePath> <udid> <debug|release>
+  simfleet native plan <worktreePath> <debug|release> [udid|serial]
+  simfleet native ensure <worktreePath> <udid|serial> <debug|release>
   simfleet sim list
   simfleet sim creation-options
   simfleet sim create <name> <device-type-id> <runtime-id>

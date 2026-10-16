@@ -54,11 +54,18 @@ async function calculateFingerprintHash(context) {
   return calculateNativeFingerprint(context);
 }
 
+function isNativeArtifact(artifactPath) {
+  const stat = fs.statSync(artifactPath, { throwIfNoEntry: false });
+  if (!stat) return false;
+  if (artifactPath.endsWith(".app")) return stat.isDirectory();
+  return artifactPath.endsWith(".apk") && stat.isFile();
+}
+
 function cachedApp(entry) {
   try {
     const metadata = JSON.parse(fs.readFileSync(path.join(entry, "artifact.json"), "utf8"));
     const appPath = path.join(entry, metadata.appDirectory);
-    return appPath.endsWith(".app") && fs.statSync(appPath).isDirectory() ? appPath : null;
+    return isNativeArtifact(appPath) ? appPath : null;
   } catch {
     return null;
   }
@@ -114,8 +121,8 @@ async function uploadBuildCache(context, options = {}) {
   const entry = entryDirectory(context, options);
   const lockPath = path.join(entry, "build.lock");
   const appName = path.basename(context.buildPath);
-  if (!appName.endsWith(".app") || !fs.statSync(context.buildPath).isDirectory()) {
-    throw new Error(`Expected an iOS simulator .app bundle, received ${context.buildPath}`);
+  if (!isNativeArtifact(context.buildPath)) {
+    throw new Error(`Expected an iOS .app bundle or Android .apk, received ${context.buildPath}`);
   }
 
   fs.mkdirSync(entry, { recursive: true });

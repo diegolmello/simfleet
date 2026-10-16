@@ -59,7 +59,7 @@ the HTTP/WebSocket contract.
   (development/staging/preprod/production) select runtime JS config and never force a native build.
 - **JS-first.** For ordinary React Native changes: start a lane, wait for Metro, launch. Build natively
   only when native inputs changed, and only through `native plan` / `native ensure` (fingerprinted,
-  single-flight, shared across agents) — never `expo run:ios`, CocoaPods, or Xcode directly.
+  single-flight, shared across agents) — never `expo run:ios`, CocoaPods, Xcode, or Gradle directly.
 - Work in existing worktrees. Create one only when asked, via `simfleet worktree create`.
 - Stop only lanes you started; stopping another live session's lane fails with 409.
 
@@ -90,11 +90,14 @@ simfleet lane launch <lane-id>          # points the app at the lane's Metro and
 simfleet lane open-url <lane-id> <path-or-url>
 ```
 
-- Expo projects: build natively only through `native plan` / `native ensure`.
-- `framework: "react-native"` projects: build with the React Native CLI against the lane device and
-  without its packager, e.g. `react-native run-ios --udid <deviceId> --no-packager` or
-  `react-native run-android --deviceId <serial> --no-packager`, then `lane launch`. Never start
-  Metro yourself; the lane's Metro is the only one this worktree should use.
+- Build natively only through `native plan` / `native ensure <abs-worktree> <deviceId|serial> debug`,
+  then `lane launch`. The lane's `deviceId` (iOS) or `serial` (Android) picks the platform.
+- iOS: Expo projects are prebuilt first; `framework: "react-native"` projects build the checked-in
+  `ios/` as is, run CocoaPods only when `Pods/Manifest.lock` differs from `Podfile.lock`, and use the
+  scheme named after the app project (override with `nativeShells.<mode>.xcodeScheme`).
+- Android (`framework: "react-native"` only): `:app:assemble<Mode>` for the host ABI; a differently
+  signed copy already on the device is uninstalled, then replaced.
+- Never start Metro yourself; the lane's Metro is the only one this worktree should use.
 
 If launch reports Metro not ready, read `simfleet lane log <lane-id>` and fix the actual Metro error
 while keeping the lease. `lane start <abs-worktree> <udid-or-avd>` remains for a device you picked and
