@@ -280,6 +280,19 @@ function podsInSync(iosDirectory: string): boolean {
   );
 }
 
+async function ensureGemsInstalled(
+  worktreePath: string,
+  environment: NodeJS.ProcessEnv,
+  log: number,
+  logPath: string,
+): Promise<void> {
+  if ((await runLoggedStep("bundle", ["check"], worktreePath, environment, log)) === 0) return;
+  const installExitCode = await runLoggedStep("bundle", ["install"], worktreePath, environment, log);
+  if (installExitCode !== 0) {
+    throw new Error(`bundle install failed with exit ${installExitCode}; see ${logPath}`);
+  }
+}
+
 /** Bare React Native projects own their ios/ directory, so it is built as checked in. */
 async function prepareBareProject(
   worktreePath: string,
@@ -290,7 +303,9 @@ async function prepareBareProject(
 ): Promise<XcodeTarget> {
   const iosDirectory = path.join(worktreePath, "ios");
   if (!podsInSync(iosDirectory)) {
-    const [executable, args] = fs.existsSync(path.join(worktreePath, "Gemfile"))
+    const usesBundler = fs.existsSync(path.join(worktreePath, "Gemfile"));
+    if (usesBundler) await ensureGemsInstalled(worktreePath, environment, log, logPath);
+    const [executable, args] = usesBundler
       ? ["bundle", ["exec", "pod", "install", "--project-directory=ios"]]
       : ["pod", ["install", "--project-directory=ios"]];
     const podsExitCode = await runLoggedStep(executable, args, worktreePath, environment, log);
@@ -458,13 +473,13 @@ async function buildNativeShell(
   } finally {
     fs.closeSync(log);
   }
-  const plan = await nativeBuildPlan(worktreePath, mode, deviceId);
-  if (!plan.artifactPath) {
+  const artifactPath = provider._testing.cachedApp(provider._testing.entryDirectory(context));
+  if (!artifactPath) {
     throw new Error(
       "Native build completed but the build cache provider did not publish an artifact",
     );
   }
-  return plan.artifactPath;
+  return artifactPath;
 }
 
 export async function ensureNativeShell(
