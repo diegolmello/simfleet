@@ -184,7 +184,9 @@ export async function nativeBuildPlan(
 }
 
 async function installSimulatorApp(simulatorUdid: string, artifactPath: string): Promise<void> {
-  const result = await run("xcrun", ["simctl", "install", simulatorUdid, artifactPath]);
+  const result = await run("xcrun", ["simctl", "install", simulatorUdid, artifactPath], {
+    timeoutMs: 300_000,
+  });
   if (result.exitCode !== 0) {
     throw new Error(result.stderr.trim() || result.stdout.trim() || "Could not install cached app");
   }
@@ -581,7 +583,7 @@ export async function createRebundledRelease(
         String(FLEET_CONFIG.metroMaxWorkers),
         "--bytecode",
       ],
-      { cwd: worktreePath, env: releaseEnvironment },
+      { cwd: worktreePath, env: releaseEnvironment, timeoutMs: 900_000 },
     );
     if (bundleResult.exitCode !== 0 || !fs.existsSync(bundlePath)) {
       throw new Error(

@@ -222,6 +222,7 @@ let emulatorBootQueue: Promise<void> = Promise.resolve();
 let cachedStatus: { expiresAt: number; payload: unknown } | null = null;
 let statusRequest: Promise<unknown> | null = null;
 let statusRevision = 0;
+const STATUS_DEADLINE_MS = 20_000;
 
 class HttpError extends Error {
   constructor(
@@ -245,6 +246,17 @@ function serializeSessionMutation<T>(operation: () => Promise<T>): Promise<T> {
     () => undefined,
   );
   return result;
+}
+
+function withDeadline<T>(promise: Promise<T>, deadlineMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new HttpError(`${label} did not settle within ${deadlineMs}ms`, 504)),
+      deadlineMs,
+    );
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
 function invalidateStatus(): void {
@@ -389,7 +401,7 @@ async function readStatusPayload(): Promise<Awaited<ReturnType<typeof statusPayl
     return statusRequest as Promise<Awaited<ReturnType<typeof statusPayload>>>;
   }
   const requestRevision = statusRevision;
-  statusRequest = statusPayload();
+  statusRequest = withDeadline(statusPayload(), STATUS_DEADLINE_MS, "status payload");
   try {
     const payload = await statusRequest;
     if (requestRevision === statusRevision) {

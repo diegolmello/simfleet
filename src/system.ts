@@ -106,6 +106,8 @@ export type SimulatorInput =
 
 type CommandResult = { stdout: string; stderr: string; exitCode: number };
 
+const DEFAULT_RUN_TIMEOUT_MS = 120_000;
+
 export async function run(
   command: string,
   args: string[],
@@ -117,23 +119,25 @@ export async function run(
     stdout: "pipe",
     stderr: "pipe",
   });
+  const timeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
   let timedOut = false;
-  const timeout = options.timeoutMs
-    ? setTimeout(() => {
-        timedOut = true;
-        child.kill();
-      }, options.timeoutMs)
-    : null;
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const killed = new Promise<[string, string, number]>((resolve) => {
+    timeout = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+      resolve(["", "", 124]);
+    }, timeoutMs);
+  });
+  const [stdout, stderr, exitCode] = await Promise.race([
+    Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]),
+    killed,
   ]);
-  if (timeout) clearTimeout(timeout);
+  clearTimeout(timeout);
   return {
     stdout,
     stderr: timedOut
-      ? `${stderr.trim()}\nCommand timed out after ${options.timeoutMs}ms`.trim()
+      ? `${stderr.trim()}\nCommand timed out after ${timeoutMs}ms`.trim()
       : stderr,
     exitCode,
   };
