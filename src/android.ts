@@ -244,6 +244,24 @@ export function listInstalledAvds(): InstalledAvd[] {
   return avds.sort((left, right) => left.name.localeCompare(right.name));
 }
 
+/**
+ * Adds an AVD with the template's hardware and system image. It has no user
+ * data yet, so its first boot is a cold one from the system image.
+ */
+export function createAvdFrom(template: string, name: string): void {
+  const source = listInstalledAvds().find((avd) => avd.name === template);
+  if (!source) throw new DeviceStateError(`AVD ${template} is not installed`);
+  const base = avdDirectory();
+  const directory = path.join(base, `${name}.avd`);
+  const pointer = readIni(path.join(base, `${template}.ini`));
+  fs.mkdirSync(directory);
+  fs.copyFileSync(path.join(source.directory, "config.ini"), path.join(directory, "config.ini"));
+  fs.writeFileSync(
+    path.join(base, `${name}.ini`),
+    `avd.ini.encoding=UTF-8\npath=${directory}\npath.rel=avd/${name}.avd\ntarget=${pointer.target || ""}\n`,
+  );
+}
+
 async function adb(adbPath: string, args: string[], timeoutMs = 15_000) {
   return run(adbPath, args, { timeoutMs });
 }

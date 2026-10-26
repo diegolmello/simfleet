@@ -27,6 +27,7 @@ export type AgentSession = {
   title: string;
   cwd: string;
   status: string | null;
+  statusUpdatedAt: string | null;
   pid: number | null;
   startedAt: string | null;
   updatedAt: string | null;
@@ -42,6 +43,8 @@ export const AGENT_HEADER = "x-simfleet-agent";
 export const SESSION_HEADER = "x-simfleet-session";
 
 const TOUCH_TTL_MS = 30 * 60 * 1000;
+/** A session idle this long gives up its lanes and claims. */
+export const IDLE_LEASE_MS = 30 * 60 * 1000;
 const CODEX_ACTIVE_WINDOW_MS = 30 * 60 * 1000;
 
 function isoFromMs(value: unknown): string | null {
@@ -65,6 +68,7 @@ function claudeSessions(): AgentSession[] {
         cwd?: string;
         name?: string;
         status?: string;
+        statusUpdatedAt?: number;
         startedAt?: number;
         updatedAt?: number;
       };
@@ -76,6 +80,7 @@ function claudeSessions(): AgentSession[] {
         title: entry.name || path.basename(entry.cwd),
         cwd: entry.cwd,
         status: entry.status || null,
+        statusUpdatedAt: isoFromMs(entry.statusUpdatedAt ?? entry.updatedAt),
         pid: entry.pid,
         startedAt: isoFromMs(entry.startedAt),
         updatedAt: isoFromMs(entry.updatedAt),
@@ -127,6 +132,7 @@ function codexSessions(): AgentSession[] {
       title: row.name || row.title || path.basename(row.cwd),
       cwd: row.cwd,
       status: "recent",
+      statusUpdatedAt: isoFromMs(row.updated_at_ms),
       pid: null,
       startedAt: isoFromMs(row.created_at_ms),
       updatedAt: isoFromMs(row.updated_at_ms),
@@ -147,12 +153,16 @@ function within(directory: string, candidate: string): boolean {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-function attachmentAlive(attachment: DeviceAttachment, sessions: AgentSession[]): boolean {
-  const session = sessions.find(
-    (candidate) =>
-      candidate.kind === attachment.agent && candidate.sessionId === attachment.sessionId,
+export function idlePastLease(session: AgentSession, now = Date.now()): boolean {
+  return (
+    session.status === "idle" &&
+    session.statusUpdatedAt !== null &&
+    now - Date.parse(session.statusUpdatedAt) >= IDLE_LEASE_MS
   );
-  if (attachment.agent === "claude" && !session) return false;
+}
+
+function attachmentAlive(attachment: DeviceAttachment, sessions: AgentSession[]): boolean {
+  if (!agentHoldsLease(attachment, sessions)) return false;
   if (attachment.source === "claim") return true;
   return Date.now() - Date.parse(attachment.lastSeenAt) < TOUCH_TTL_MS;
 }
@@ -211,12 +221,16 @@ export function sameAgent(left: AgentIdentity, right: AgentIdentity): boolean {
   return left.agent === right.agent && left.sessionId === right.sessionId;
 }
 
-/** Claude sessions are live while their process runs; other agents have no liveness signal. */
-export function agentSessionAlive(identity: AgentIdentity, sessions = getAgentSessions()): boolean {
+/**
+ * A Claude session holds its lanes and claims while its process runs and it has not sat idle
+ * past the lease; other agents have no liveness signal.
+ */
+export function agentHoldsLease(identity: AgentIdentity, sessions = getAgentSessions()): boolean {
   if (identity.agent !== "claude") return true;
-  return sessions.some(
-    (session) => session.kind === "claude" && session.sessionId === identity.sessionId,
+  const session = sessions.find(
+    (candidate) => candidate.kind === "claude" && candidate.sessionId === identity.sessionId,
   );
+  return Boolean(session) && !idlePastLease(session!);
 }
 
 /**
@@ -239,6 +253,20 @@ export function deviceHolders(
     .filter((lane) => lane.simulatorUdid === deviceId)
     .map((lane) => lane.owner || { agent: "unknown", sessionId: lane.id });
   return [...claims, ...laneOwners].map(({ agent, sessionId }) => ({ agent, sessionId }));
+}
+
+/** A device is attended while it is in a lane, claimed, or recently driven by a live session. */
+export function deviceAttended(
+  deviceId: string,
+  activeLanes: FleetSession[],
+  sessions = getAgentSessions(),
+): boolean {
+  return (
+    activeLanes.some((lane) => lane.simulatorUdid === deviceId) ||
+    (loadState().attachments || []).some(
+      (attachment) => attachment.deviceId === deviceId && attachmentAlive(attachment, sessions),
+    )
+  );
 }
 
 /** Returns agents attached to each device id and prunes expired attachments. */
@@ -285,6 +313,7 @@ export function attributeAgents(
         title: attachment.note || attachment.sessionId.slice(0, 8),
         cwd: "",
         status: null,
+        statusUpdatedAt: null,
         pid: null,
         startedAt: null,
         updatedAt: null,

@@ -48,11 +48,15 @@ export type DeviceAttachment = {
 /** A device someone explicitly wants stock; auto-slim leaves it alone. */
 export type SlimOptOut = { deviceId: string; platform: DevicePlatform; since: string };
 
+/** A device the fleet booted; once nobody attends it, the fleet shuts it down. */
+export type FleetBoot = { deviceId: string; platform: DevicePlatform; bootedAt: string };
+
 type FleetState = {
   version: 1;
   sessions: FleetSession[];
   attachments?: DeviceAttachment[];
   slimOptOuts?: SlimOptOut[];
+  fleetBoots?: FleetBoot[];
 };
 
 const statePath = path.join(FLEET_CONFIG.stateDirectory, "state.json");
@@ -82,6 +86,19 @@ export function setSlimOptOut(deviceId: string, platform: DevicePlatform, optOut
 
 export function slimOptOuts(): SlimOptOut[] {
   return loadState().slimOptOuts || [];
+}
+
+export function setFleetBooted(deviceId: string, platform: DevicePlatform, booted: boolean): void {
+  updateState((state) => {
+    const others = (state.fleetBoots || []).filter((entry) => entry.deviceId !== deviceId);
+    state.fleetBoots = booted
+      ? [...others, { deviceId, platform, bootedAt: new Date().toISOString() }]
+      : others;
+  });
+}
+
+export function fleetBoots(): FleetBoot[] {
+  return loadState().fleetBoots || [];
 }
 
 export function saveState(state: FleetState): void {

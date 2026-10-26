@@ -51,7 +51,8 @@ the HTTP/WebSocket contract.
 - **Claim what you hold.** Every CLI call from a Claude Code or Codex session is attributed to the
   device it touches. Run `simfleet claim <udid-or-avd> "what you are doing"` before a long task and
   `simfleet release <udid-or-avd>` when done. Claims are exclusive: claiming or starting a lane on a
-  device another live session holds fails with 409.
+  device another live session holds fails with 409. A session idle for 30 minutes loses its lanes and
+  claims; run `lane up` again when you come back.
 - **Lanes own ports.** A debug lane leases its Metro port from the environment's range; release lanes
   embed JS and have no Metro. Never pick ports by hand, hash branch names into ports, or kill an
   unknown Node/Metro process — inspect `ports`/`status` and stop the owning lane.
@@ -72,8 +73,8 @@ simfleet lane up ios                    # or: simfleet lane up android  [environ
 ```
 
 Run it from inside the worktree. It starts the server if needed, picks a device no other session holds
-(a shut-down one, or one this session already claims; on iOS it creates a fresh iPhone when every one
-is taken), claims it, leases a Metro port, starts Metro, boots the device slim, and prints JSON with
+(a shut-down one, or one this session already claims; when every one is taken it creates a fresh iPhone,
+or on Android a copy of the pool's first AVD whose first boot is cold), claims it, leases a Metro port, starts Metro, boots the device slim, and prints JSON with
 `laneId`, `deviceId` (`serial` on Android), `port`, and `metroUrl`. Running it again returns the same
 lane. It never takes a device another session holds or one booted outside the fleet.
 
@@ -133,8 +134,9 @@ simfleet lane down                      # every lane of this session: Metro, por
 simfleet lane down <lane-id>            # one lane
 ```
 
-Lanes whose Claude Code session exits are torn down automatically, but do not rely on it: run
-`lane down` when the work is done.
+Lanes whose Claude Code session exits or sits idle for 30 minutes are torn down automatically, and
+devices the fleet booted shut down after 30 minutes unattended, but do not rely on it: run `lane down`
+when the work is done.
 
 ## Report
 

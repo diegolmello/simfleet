@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { iosLaneCandidates, newestIphoneSpec, pickLaneDevice } from "../src/lanes";
+import {
+  inAvdPool,
+  iosLaneCandidates,
+  newestIphoneSpec,
+  nextCreatedAvdName,
+  pickLaneDevice,
+} from "../src/lanes";
 
 const me = { agent: "claude", sessionId: "me" };
 const other = { agent: "claude", sessionId: "other" };
@@ -65,5 +71,21 @@ describe("lane simulator creation", () => {
       { identifier: "watch", platform: "watchOS", version: "30.0", isAvailable: true },
     ]);
     expect(spec).toEqual({ name: "iPhone 18", deviceTypeIdentifier: "type.iPhone 18", runtimeIdentifier: "ios-27" });
+  });
+});
+
+describe("lane emulator pools", () => {
+  test("hold their configured AVDs and the fleet's numbered copies of them", () => {
+    const pool = ["Pixel_34"];
+    expect(inAvdPool(pool, "Pixel_34")).toBe(true);
+    expect(inAvdPool(pool, "Pixel_34_simfleet_2")).toBe(true);
+    expect(inAvdPool(pool, "Pixel_34_Stock")).toBe(false);
+    expect(inAvdPool(pool, "Pixel_34_simfleet_x")).toBe(false);
+  });
+
+  test("name a new copy with the first free number", () => {
+    expect(nextCreatedAvdName("Pixel_34", ["Pixel_34", "Pixel_34_simfleet_1", "Pixel_34_simfleet_3"])).toBe(
+      "Pixel_34_simfleet_2",
+    );
   });
 });

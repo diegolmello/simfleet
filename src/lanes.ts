@@ -41,6 +41,24 @@ function compareVersions(left: number[], right: number[]): number {
   return 0;
 }
 
+const CREATED_AVD_INFIX = "_simfleet_";
+
+/** A pool holds its configured AVDs and the copies the fleet made of them. */
+export function inAvdPool(pool: string[], avd: string): boolean {
+  return pool.some(
+    (member) =>
+      avd === member ||
+      (avd.startsWith(`${member}${CREATED_AVD_INFIX}`) &&
+        /^\d+$/.test(avd.slice(member.length + CREATED_AVD_INFIX.length))),
+  );
+}
+
+export function nextCreatedAvdName(template: string, installed: string[]): string {
+  let index = 1;
+  while (installed.includes(`${template}${CREATED_AVD_INFIX}${index}`)) index += 1;
+  return `${template}${CREATED_AVD_INFIX}${index}`;
+}
+
 /** iPhones only, newest runtime first, so lanes run on the current iOS. */
 export function iosLaneCandidates(simulators: LaneDeviceCandidate[]): LaneDeviceCandidate[] {
   return simulators

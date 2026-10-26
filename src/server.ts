@@ -18,6 +18,8 @@ import {
   logPathFor,
   saveState,
   sessionPlatform,
+  fleetBoots,
+  setFleetBooted,
   setSlimOptOut,
   slimOptOuts,
   updateState,
@@ -28,6 +30,7 @@ import {
 import {
   ANDROID_BUTTONS,
   configureAndLaunchAndroid,
+  createAvdFrom,
   describeEmulatorUi,
   emulatorAction,
   emulatorDefinition,
@@ -55,8 +58,10 @@ import {
 import {
   AGENT_HEADER,
   SESSION_HEADER,
-  agentSessionAlive,
+  IDLE_LEASE_MS,
+  agentHoldsLease,
   attributeAgents,
+  deviceAttended,
   deviceHolders,
   getAgentSessions,
   recordAttachment,
@@ -64,8 +69,10 @@ import {
   sameAgent,
 } from "./agents";
 import {
+  inAvdPool,
   iosLaneCandidates,
   newestIphoneSpec,
+  nextCreatedAvdName,
   pickLaneDevice,
   type LaneDeviceCandidate,
   type SimulatorRuntime,
@@ -448,6 +455,7 @@ async function runSimulatorAction(action: SimulatorAction, udid: string): Promis
   try {
     await operation;
     recordSlimIntent(udid, "ios", action);
+    recordFleetBoot(udid, "ios", action);
     console.info(
       `${new Date().toISOString()} [sim-fleet] simulator-operation`,
       JSON.stringify({
@@ -486,6 +494,11 @@ function recordSlimIntent(deviceId: string, platform: DevicePlatform, action: st
   if (action === "slim" || action === "boot") setSlimOptOut(deviceId, platform, false);
 }
 
+function recordFleetBoot(deviceId: string, platform: DevicePlatform, action: string): void {
+  if (action === "boot" || action === "boot-stock") setFleetBooted(deviceId, platform, true);
+  if (action === "shutdown") setFleetBooted(deviceId, platform, false);
+}
+
 async function runEmulatorAction(
   action: EmulatorAction,
   avd: string,
@@ -513,6 +526,7 @@ async function runEmulatorAction(
   try {
     await operation;
     recordSlimIntent(avd, "android", options.stock && action === "boot" ? "boot-stock" : action);
+    recordFleetBoot(avd, "android", action);
     console.info(
       `${new Date().toISOString()} [sim-fleet] emulator-operation`,
       JSON.stringify({ event: "completed", avd, action, durationMs: Date.now() - startedAtMs }),
@@ -759,7 +773,7 @@ async function stopSession(id: string, caller: AgentIdentity | null): Promise<Re
     caller &&
     session.owner &&
     !sameAgent(caller, session.owner) &&
-    agentSessionAlive(session.owner)
+    agentHoldsLease(session.owner)
   ) {
     return errorResponse(
       `Lane ${id} belongs to ${session.owner.agent}:${session.owner.sessionId}`,
@@ -794,7 +808,7 @@ async function laneDeviceCandidates(
       throw new HttpError("Stock Android lanes need lanes.androidStockAvds in project.json", 409);
     }
     const emulators = (await getEmulators(processes)).filter(
-      (emulator) => !pool || pool.includes(emulator.avd),
+      (emulator) => !pool || inAvdPool(pool, emulator.avd),
     );
     return emulators.map((emulator) => ({
       id: emulator.avd,
@@ -830,6 +844,53 @@ async function createLaneSimulator(
   const name = `${spec.name} (${label} ${index})`;
   const udid = await createSimulator(name, spec.deviceTypeIdentifier, spec.runtimeIdentifier);
   return { id: udid, name, state: "Shutdown" };
+}
+
+const MIN_FREE_BYTES_FOR_EMULATOR = 4 * 1024 ** 3;
+
+/** Every Android device is taken, so the fleet copies the pool's first AVD; the copy stays for later lanes to reuse. */
+async function createLaneEmulator(stock: boolean): Promise<LaneDeviceCandidate> {
+  const pool = stock ? PROJECT_CONFIG.lanes?.androidStockAvds : PROJECT_CONFIG.lanes?.androidAvds;
+  const installed = listInstalledAvds().map((avd) => avd.name);
+  const template = (pool || installed).find((name) => installed.includes(name));
+  if (!template) throw new HttpError("No AVD is installed to copy for a lane; create one first", 409);
+  const memory = await getHostMemory();
+  if (memory.freePercent !== null) {
+    const freeBytes = (memory.totalBytes * memory.freePercent) / 100;
+    if (freeBytes < MIN_FREE_BYTES_FOR_EMULATOR) {
+      throw new HttpError(
+        `No free android device, and ${(freeBytes / 1024 ** 3).toFixed(1)} GiB of free RAM is too little to add an emulator`,
+        409,
+      );
+    }
+  }
+  const name = nextCreatedAvdName(template, installed);
+  createAvdFrom(template, name);
+  console.info(
+    `${new Date().toISOString()} [sim-fleet] lane-emulator`,
+    JSON.stringify({ event: "created", avd: name, template }),
+  );
+  return { id: name, name: name.replaceAll("_", " "), state: "Shutdown" };
+}
+
+function laneDeviceUnavailable(
+  deviceId: string,
+  stock: boolean,
+  candidates: LaneDeviceCandidate[],
+  lanes: FleetSession[],
+): string {
+  if (!candidates.some((candidate) => candidate.id === deviceId)) {
+    return `Device ${deviceId} is not in the ${stock ? "stock" : "slim"} pool`;
+  }
+  const lane = lanes.find((candidate) => candidate.simulatorUdid === deviceId);
+  if (lane) return `Device ${deviceId} is in lane ${lane.id}`;
+  const holders = new Set(
+    deviceHolders(deviceId, lanes).map((holder) => `${holder.agent}:${holder.sessionId}`),
+  );
+  if (holders.size) return `Device ${deviceId} is held by ${[...holders].join(", ")}`;
+  const operation = emulatorOperations.get(deviceId) || simulatorOperations.get(deviceId);
+  if (operation) return `Device ${deviceId} is running ${operation.action}; retry when it finishes`;
+  return `Device ${deviceId} is booted outside the fleet`;
 }
 
 type AcquireInput = {
@@ -880,14 +941,14 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
     );
     const device =
       picked ||
-      (input.platform === "ios" && !input.deviceId
-        ? await createLaneSimulator(candidates, input.stock)
-        : null);
+      (input.deviceId
+        ? null
+        : input.platform === "ios"
+          ? await createLaneSimulator(candidates, input.stock)
+          : await createLaneEmulator(input.stock));
     if (!device) {
       throw new HttpError(
-        input.deviceId
-          ? `Device ${input.deviceId} is in use, held by another session, booted outside the fleet, or not in the ${input.stock ? "stock" : "slim"} pool`
-          : `No free ${input.platform} device: every one is in a lane, claimed, or booted outside the fleet. Create another AVD.`,
+        laneDeviceUnavailable(input.deviceId!, input.stock, candidates, lanes),
         409,
       );
     }
@@ -968,12 +1029,16 @@ function startLaneAcquireJob(input: AcquireInput): LaneAcquireJob {
 let reapingLanes = false;
 let ownersMissingLastTick = new Set<string>();
 
-/** Lanes whose owning Claude session exited are torn down, device included; dead ownerless lanes are dropped. */
+/**
+ * Lanes whose owning Claude session exited or sat idle past the lease are torn down, device
+ * included; dead ownerless lanes are dropped; devices the fleet booted shut down once unattended.
+ */
 async function reapOrphanedLanes(): Promise<void> {
   if (reapingLanes) return;
   reapingLanes = true;
   try {
     await stopOrphanedLanes();
+    await shutDownUnattendedDevices();
   } finally {
     reapingLanes = false;
   }
@@ -988,7 +1053,7 @@ async function stopOrphanedLanes(): Promise<void> {
   const lanes = loadState().sessions;
   const missingOwners = new Set(
     lanes
-      .filter((lane) => lane.owner && !agentSessionAlive(lane.owner, sessions))
+      .filter((lane) => lane.owner && !agentHoldsLease(lane.owner, sessions))
       .map((lane) => lane.id),
   );
   const orphans = lanes.filter((lane) =>
@@ -998,13 +1063,40 @@ async function stopOrphanedLanes(): Promise<void> {
   );
   ownersMissingLastTick = missingOwners;
   for (const lane of orphans) {
+    const ownerRunning = sessions.some((session) => session.sessionId === lane.owner?.sessionId);
     console.info(
       `${new Date().toISOString()} [sim-fleet] lane-reaper`,
-      JSON.stringify({ event: "orphaned", laneId: lane.id, owner: lane.owner }),
+      JSON.stringify({ event: ownerRunning ? "lease-expired" : "orphaned", laneId: lane.id, owner: lane.owner }),
     );
     await stopLane(lane).catch((error) =>
       console.error("[sim-fleet] lane-reaper failed", lane.id, error),
     );
+  }
+}
+
+const unattendedSince = new Map<string, number>();
+
+async function shutDownUnattendedDevices(): Promise<void> {
+  const sessions = getAgentSessions();
+  const lanes = loadState().sessions;
+  for (const boot of fleetBoots()) {
+    const operations = boot.platform === "android" ? emulatorOperations : simulatorOperations;
+    if (operations.has(boot.deviceId) || deviceAttended(boot.deviceId, lanes, sessions)) {
+      unattendedSince.delete(boot.deviceId);
+      continue;
+    }
+    const since = unattendedSince.get(boot.deviceId) ?? Date.now();
+    unattendedSince.set(boot.deviceId, since);
+    if (Date.now() - since < IDLE_LEASE_MS) continue;
+    unattendedSince.delete(boot.deviceId);
+    console.info(
+      `${new Date().toISOString()} [sim-fleet] lane-reaper`,
+      JSON.stringify({ event: "unattended", deviceId: boot.deviceId, platform: boot.platform }),
+    );
+    await shutdownDevice(boot.deviceId, boot.platform).catch((error) => {
+      console.error("[sim-fleet] unattended shutdown failed", boot.deviceId, error);
+      setFleetBooted(boot.deviceId, boot.platform, false);
+    });
   }
 }
 
