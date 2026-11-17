@@ -206,6 +206,7 @@ export const FLEET_CONFIG = {
   dashboardPort: Number(process.env.SIM_FLEET_UI_PORT || 8790),
   browserControlPort: Number(process.env.SIM_FLEET_CONTROL_PORT || 8421),
   metroMaxWorkers: Number(process.env.SIM_FLEET_METRO_WORKERS || 1),
+  minFreeDiskGb: Number(process.env.SIM_FLEET_MIN_FREE_GB ?? 15),
   stateDirectory: path.join(
     os.homedir(),
     "Library",

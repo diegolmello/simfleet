@@ -22,6 +22,7 @@ Returns the lane. Release lanes have `port: null` and `metroPid: null`. Creation
 | `POST /api/v1/lanes/{laneId}/launch` | Debug: waits up to 15 s for Metro, then opens the app at its exact URL. Release: returns a job polled at `/api/v1/lanes/launch-jobs/{jobId}`. |
 | `POST /api/v1/lanes/{laneId}/open-url` | Body `{ "url": "buy" }`. A path uses the lane mode's scheme; a full URL passes through. |
 | `GET /api/v1/lanes/{laneId}/log?maxCharacters=20000` | Metro log tail (plain text) |
+| `GET /api/v1/lanes/{laneId}/bundle` | JS bundle state since the latest launch: `loading`, `loaded` (with `line`), or `failed` (with `error`); 409 for release lanes |
 | `POST /api/v1/lanes/{laneId}/stop` | Stops only the Metro process group this lane owns and releases the lease |
 
 ## `POST /api/v1/worktrees`

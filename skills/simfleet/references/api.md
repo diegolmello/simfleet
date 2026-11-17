@@ -11,13 +11,19 @@ Mutations return a non-2xx response with `{ "error": "..." }` when rejected.
 - `GET /api/v1/ports` returns each environment/mode range, active leases, and the next available port.
 - `GET /api/v1/lanes` returns managed lane state and Metro health.
 - `GET /api/v1/lanes/{laneId}/log?maxCharacters=20000` returns the tail as plain text.
+- `GET /api/v1/lanes/{laneId}/bundle` reports whether the app loaded its JS bundle since the lane's
+  latest launch: `{ "laneId", "state": "loading" }`, `{ "state": "loaded", "line" }`, or
+  `{ "state": "failed", "error" }` (a Metro bundling error, or Metro exited). Release lanes return 409.
+  `simfleet lane wait` polls it.
 - `GET /api/v1/simulator-creation-options` returns installed device-type and runtime identifiers.
 - `GET /api/v1/native-builds/plan?worktreePath=...&mode=debug&simulatorUdid=...` reports the native
   fingerprint, cache hit/miss, artifact, installation state, Google services file, and whether its
   installed app identifier is declared in the project's `nativeAuth` allowlist, without building.
 - `POST /api/v1/native-builds/ensure` with `worktreePath`, `simulatorUdid`, and `mode` starts an
   asynchronous, single-flight build/install job. Poll the returned job URL through
-  `GET /api/v1/native-builds/jobs/{jobId}`.
+  `GET /api/v1/native-builds/jobs/{jobId}`. It returns 507 without starting when a volume the build
+  writes to (worktree, temp directory, Xcode DerivedData, fleet state) has less than
+  `SIM_FLEET_MIN_FREE_GB` free (default 15); `POST /api/v1/lanes/acquire` applies the same floor.
 
 ## Worktree creation
 

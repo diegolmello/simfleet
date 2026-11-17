@@ -115,7 +115,9 @@ Run `simfleet help` for everything. The most used commands:
 | `simfleet sim\|emu ui <id> [x y]` | Accessibility / UIAutomator tree, or a hit test |
 | `simfleet sim\|emu tap\|swipe\|type\|key\|button\|open-url <id> …` | Drive a device |
 | `simfleet lane start <worktree> <device> [env] [debug\|release]` | Start a lane with a leased port |
-| `simfleet lane launch\|open-url\|log\|stop <lane-id>` | Operate a lane |
+| `simfleet lane launch <lane-id> [--wait] [--timeout <s>]` | Open the app on the lane's Metro; `--wait` blocks until the JS bundle loads |
+| `simfleet lane wait <lane-id> [--timeout <s>]` | Block until the app loaded its JS bundle since the latest launch |
+| `simfleet lane open-url\|log\|stop <lane-id>` | Operate a lane |
 | `simfleet native plan\|ensure …` | Inspect or fill the native build cache |
 | `simfleet claim <device> [note]` · `release <device>` | Hold a device for this agent session |
 | `simfleet worktree create <name> <branch>` | Create a worktree prepared for the fleet |
@@ -254,6 +256,7 @@ staging/production never forces a native build. Android lanes are debug-only and
 | `SIM_FLEET_AUTO_SLIM` | `1` | `0` disables auto-slim |
 | `SIM_FLEET_ANDROID_RAM_MB` | `2048` | Guest RAM for emulator boots (unless `avdslimArgs` sets `--ram=`) |
 | `SIM_FLEET_METRO_WORKERS` | `1` | Metro `--max-workers` per lane |
+| `SIM_FLEET_MIN_FREE_GB` | `15` | Free-space floor for `lane up` and `native ensure`; `0` disables |
 | `AVDSLIM_BIN`, `ANDROID_HOME` | `PATH`, `~/Library/Android/sdk` | Android tool locations |
 | `SCRCPY_SERVER_PATH`, `SCRCPY_SERVER_VERSION` | Homebrew scrcpy | scrcpy device server for live Android video |
 

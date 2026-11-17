@@ -81,12 +81,18 @@ function usage(): never {
   simfleet lane down [laneId]         stop this session's lanes (Metro, claim, device it booted)
   simfleet lane list
   simfleet lane start <worktreePath> <udid> [environment] [mode] [preferredPort]
-  simfleet lane <launch|stop|log> <laneId>
+  simfleet lane launch <laneId> [--wait] [--timeout <seconds>]
+                                      (re)start the app on the lane's Metro; --wait blocks until the JS bundle loads
+  simfleet lane wait <laneId> [--timeout <seconds>]
+                                      block until the app finished loading the JS bundle since its latest launch
+                                      (default timeout ${DEFAULT_BUNDLE_TIMEOUT_SECONDS}s)
+  simfleet lane <stop|log> <laneId>
   simfleet lane open-url <laneId> <url-or-path>`);
   process.exit(help ? 0 : 2);
 }
 
 const SERVER_START_TIMEOUT_MS = 90_000;
+const DEFAULT_BUNDLE_TIMEOUT_SECONDS = 600;
 
 /** Starts `simfleet serve` in the background when nothing answers, so agents never have to. */
 async function startServer(): Promise<void> {
@@ -184,6 +190,34 @@ async function waitForJob(
   }
   if (job.status === "failed") throw new Error(job.error || fallbackError);
   return job.result ?? job;
+}
+
+function optionValue(argumentList: string[], name: string): string | undefined {
+  const index = argumentList.indexOf(name);
+  if (index === -1) return undefined;
+  const value = argumentList[index + 1];
+  if (value === undefined) usage();
+  return value;
+}
+
+async function waitForBundle(laneId: string, timeoutSeconds: number): Promise<unknown> {
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  for (;;) {
+    const status = (await request(`/api/v1/lanes/${encodeURIComponent(laneId)}/bundle`)) as {
+      state: "loading" | "loaded" | "failed";
+      error?: string;
+    };
+    if (status.state === "loaded") return status;
+    if (status.state === "failed") {
+      throw new Error(`Lane ${laneId} failed to load its JS bundle: ${status.error}`);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Lane ${laneId} did not finish loading its JS bundle within ${timeoutSeconds}s; see simfleet lane log ${laneId}`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
 }
 
 async function getScreenSize(udid: string): Promise<{ width: number; height: number }> {
@@ -386,21 +420,15 @@ async function main(): Promise<unknown> {
         preferredPort: port === undefined ? undefined : number(port),
       });
     }
-    if (["launch", "stop"].includes(command || "") && rest[0]) {
-      const started = (await post(`/api/v1/lanes/${encodeURIComponent(rest[0])}/${command}`)) as {
-        job?: { status?: string; error?: string; result?: unknown };
-        pollUrl?: string;
-      };
-      if (command !== "launch" || !started.job || !started.pollUrl) return started;
-      for (;;) {
-        const current = (await request(started.pollUrl)) as {
-          job: { status: string; error?: string; result?: unknown };
-        };
-        if (current.job.status === "complete") return current.job.result;
-        if (current.job.status === "failed")
-          throw new Error(current.job.error || "Lane launch failed");
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
+    if (["launch", "stop", "wait"].includes(command || "") && rest[0]) {
+      const laneId = rest[0];
+      const timeoutSeconds = number(optionValue(rest, "--timeout"), DEFAULT_BUNDLE_TIMEOUT_SECONDS);
+      if (command === "wait") return waitForBundle(laneId, timeoutSeconds);
+      const started = await post(`/api/v1/lanes/${encodeURIComponent(laneId)}/${command}`);
+      if (command === "stop") return started;
+      const launched = (await waitForJob(started, "Lane launch failed")) as { delivery?: string };
+      if (!rest.includes("--wait") || launched.delivery !== "metro") return launched;
+      return { ...launched, bundle: await waitForBundle(laneId, timeoutSeconds) };
     }
     if (command === "open-url" && rest[0] && rest[1]) {
       return post(`/api/v1/lanes/${encodeURIComponent(rest[0])}/open-url`, {

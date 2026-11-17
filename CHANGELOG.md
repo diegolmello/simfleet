@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `simfleet lane wait <lane-id> [--timeout <seconds>]` and `simfleet lane launch <lane-id> --wait` block
+  until the app loaded its JS bundle since the latest launch, and fail with the Metro bundling error,
+  "Metro exited", or a timeout. Backed by `GET /api/v1/lanes/{laneId}/bundle`.
+- `lane up` and `native ensure` refuse to start (HTTP 507) when the worktree, temp, DerivedData, or
+  fleet-state volume has less than `SIM_FLEET_MIN_FREE_GB` free (default 15 GB), naming the free
+  space, the floor, and the largest reclaimable caches in one line.
+
 ## [0.1.1] - 2026-09-29
 
 ### Fixed

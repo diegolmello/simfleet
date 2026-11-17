@@ -77,6 +77,8 @@ import {
   type LaneDeviceCandidate,
   type SimulatorRuntime,
 } from "./lanes";
+import { bundleStatus, launchMarker } from "./bundle";
+import { assertDiskFloor } from "./disk";
 import { createRebundledRelease, ensureNativeShell, nativeBuildPlan } from "./native";
 import { createFleetWorktree } from "./worktree";
 import {
@@ -1125,12 +1127,25 @@ async function launchLane(id: string): Promise<Record<string, unknown>> {
     );
     return { launched: id, delivery: "embedded-release-bundle", ...release };
   }
+  fs.appendFileSync(session.logPath, launchMarker(new Date()));
   if (sessionPlatform(session) === "android") {
     const android = await configureAndLaunchAndroid(session);
     return { launched: id, delivery: "metro", platform: "android", ...android };
   }
   await configureAndLaunch(session);
   return { launched: id, delivery: "metro", platform: "ios" };
+}
+
+function laneBundleStatus(session: FleetSession): ReturnType<typeof bundleStatus> {
+  if (session.mode === "release" || session.metroPid === null) {
+    throw new HttpError("Release lanes embed their JS bundle; there is no Metro bundle to wait for", 409);
+  }
+  if (!isProcessRunning(session.metroPid)) {
+    return { state: "failed", error: `Metro on port ${session.port} exited; see ${session.logPath}` };
+  }
+  if (!fs.existsSync(session.logPath)) return { state: "loading" };
+  const logIdleMs = Date.now() - fs.statSync(session.logPath).mtimeMs;
+  return bundleStatus(fs.readFileSync(session.logPath, "utf8"), logIdleMs);
 }
 
 async function launchSession(id: string): Promise<Response> {
@@ -1481,6 +1496,7 @@ function capabilitiesPayload() {
       nativeBuildEnsure: "/api/v1/native-builds/ensure",
       nativeBuildJob: "/api/v1/native-builds/jobs/{jobId}",
       laneLaunchJob: "/api/v1/lanes/launch-jobs/{jobId}",
+      laneBundle: "/api/v1/lanes/{laneId}/bundle",
       simulatorActionJob: "/api/v1/simulators/jobs/{jobId}",
       stream: "/api/v1/simulators/{udid}/stream?format=mjpeg&version=v2",
       emulators: "/api/v1/emulators/{avd}",
@@ -1610,6 +1626,7 @@ const server = Bun.serve<ControlSocketData>({
         if (!worktrees.some((candidate) => candidate.path === input.worktreePath)) {
           return errorResponse("Unknown worktree path");
         }
+        await assertDiskFloor(input.worktreePath);
         const id = `native-${input.mode}-${input.simulatorUdid.slice(0, 8)}-${Date.now().toString(36)}`;
         const job: NativeEnsureJob = {
           id,
@@ -1899,6 +1916,7 @@ const server = Bun.serve<ControlSocketData>({
         ) {
           return errorResponse("worktreePath and platform=ios|android are required");
         }
+        await assertDiskFloor(input.worktreePath);
         const job = startLaneAcquireJob({
           worktreePath: input.worktreePath,
           platform: input.platform,
@@ -1961,6 +1979,12 @@ const server = Bun.serve<ControlSocketData>({
           environment: session.environment,
           mode: session.mode,
         });
+      }
+      const bundleMatch = url.pathname.match(/^\/api\/v1\/lanes\/([^/]+)\/bundle$/);
+      if (request.method === "GET" && bundleMatch) {
+        const session = loadState().sessions.find((candidate) => candidate.id === bundleMatch[1]);
+        if (!session) return errorResponse("Unknown fleet lane", 404);
+        return json({ laneId: session.id, ...laneBundleStatus(session) });
       }
       const logMatch = url.pathname.match(/^\/api\/v1\/lanes\/([^/]+)\/log$/);
       if (request.method === "GET" && logMatch) {

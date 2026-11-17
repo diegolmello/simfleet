@@ -87,9 +87,15 @@ feature fails only on a slim device, re-check on a `--stock` lane before calling
 Then install the app on that device if it is missing, and launch it against the lane's Metro:
 
 ```bash
-simfleet lane launch <lane-id>          # points the app at the lane's Metro and (re)starts it
+simfleet lane launch <lane-id> --wait   # points the app at the lane's Metro, (re)starts it, blocks until the JS bundle loaded
+simfleet lane wait <lane-id> [--timeout <seconds>]   # same wait on its own (default 600 s)
 simfleet lane open-url <lane-id> <path-or-url>
 ```
+
+Wait for the bundle with `lane launch --wait` or `lane wait`, never by grepping `lane log`: Metro
+prints no "100%" line, and a failed build prints the same `BUNDLE ./index.js` line as a finished one.
+`lane wait` exits 0 once the app loaded its bundle since the latest `lane launch`, and non-zero with
+the Metro bundling error, "Metro exited", or a timeout.
 
 - Build natively only through `native plan` / `native ensure <abs-worktree> <deviceId|serial> debug`,
   then `lane launch`. The lane's `deviceId` (iOS) or `serial` (Android) picks the platform.
@@ -99,6 +105,11 @@ simfleet lane open-url <lane-id> <path-or-url>
 - Android (`framework: "react-native"` only): `:app:assemble<Mode>` for the host ABI; a differently
   signed copy already on the device is uninstalled, then replaced.
 - Never start Metro yourself; the lane's Metro is the only one this worktree should use.
+
+If `lane up` or `native ensure` fails with 507 "Not enough disk space", stop and report that line as
+BLOCKED: it names the free space, the floor (`SIM_FLEET_MIN_FREE_GB`, default 15 GB), and the largest
+reclaimable caches. Never delete caches to get past it unless the user asks, and never run two cold
+`native ensure` builds at once on a nearly full disk.
 
 If launch reports Metro not ready, read `simfleet lane log <lane-id>` and fix the actual Metro error
 while keeping the lease. `lane start <abs-worktree> <udid-or-avd>` remains for a device you picked and
