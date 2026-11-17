@@ -36,6 +36,8 @@ simfleet ports                 # environment port ranges and live leases
 simfleet sim list | emu list | lane list | agents
 ```
 
+Read [`references/ios-sim-keyboard.md`](references/ios-sim-keyboard.md) when an iOS simulator shows a cursor but no software keyboard, or Simulator.app seems missing on Xcode 27.
+
 Read [`references/api.md`](references/api.md) when the CLI lacks an operation or another program needs
 the HTTP/WebSocket contract.
 
@@ -132,6 +134,9 @@ simfleet emu tap|swipe|type|key|button|open-url|dev-menu <avd> ...
 simfleet emu screenshot <avd> /abs/out.png
 ```
 
+When the app registers Appduct tools (`appduct_*` MCP tools, `rc-login`), read
+[`references/appduct.md`](references/appduct.md) before the first connect: sessions die on every relaunch.
+
 Android devices are addressed by AVD name (the `emulator-5554` serial only exists while running).
 Android lanes are debug-only; `lane launch` sets up `adb reverse` and opens the dev client (or, for
 `framework: "react-native"`, pins the app's Metro host to the lane port), which must already be installed.
@@ -141,12 +146,13 @@ Android lanes are debug-only; `lane launch` sets up `adb reverse` and opens the 
 Release everything as soon as the device is no longer needed:
 
 ```bash
-simfleet lane down                      # every lane of this session: Metro, port, claim, and the device it booted
-simfleet lane down <lane-id>            # one lane
+simfleet lane down <lane-id>            # your lane: Metro, port, claim, and the device it booted
 ```
 
+Always pass the lane id. Subagents share their parent's session, so a bare `lane down` also tears down sibling agents' lanes.
+
 Lanes whose Claude Code session exits or sits idle for 30 minutes are torn down automatically, and
-devices the fleet booted shut down after 30 minutes unattended, but do not rely on it: run `lane down`
+devices the fleet booted shut down after 30 minutes unattended, but do not rely on it: run `lane down <lane-id>`
 when the work is done.
 
 ## Report
@@ -154,4 +160,4 @@ when the work is done.
 State the lane ID, worktree/branch, device, environment/mode, bundle ID, Metro port and health (or
 embedded delivery), whether the device is slim, and whether the native artifact was reused or rebuilt.
 Metro health or a successful launch is not proof a feature works; include UI evidence of the feature
-itself.
+itself. Any video in that evidence goes through the `evidence-video` skill.
