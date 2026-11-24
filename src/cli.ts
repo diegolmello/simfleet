@@ -92,12 +92,16 @@ function usage(): never {
 }
 
 const SERVER_START_TIMEOUT_MS = 90_000;
+const LAUNCH_AGENT_LABEL = "dev.simfleet.serve";
 const DEFAULT_BUNDLE_TIMEOUT_SECONDS = 600;
 
-/** Starts `simfleet serve` in the background when nothing answers, so agents never have to. */
-async function startServer(): Promise<void> {
-  const logDirectory = path.join(os.homedir(), "Library", "Logs", "simfleet");
-  fs.mkdirSync(logDirectory, { recursive: true });
+function kickstartLaunchAgent(): boolean {
+  if (process.platform !== "darwin") return false;
+  const job = `gui/${os.userInfo().uid}/${LAUNCH_AGENT_LABEL}`;
+  return spawnSync("launchctl", ["kickstart", job], { stdio: "ignore" }).status === 0;
+}
+
+function spawnDetachedServer(logDirectory: string): () => boolean {
   const log = fs.openSync(path.join(logDirectory, "serve.log"), "a");
   const entry = path.resolve(import.meta.dir, "..", "bin", "simfleet.ts");
   const child = spawn(process.execPath, [entry, "serve"], {
@@ -110,8 +114,16 @@ async function startServer(): Promise<void> {
   });
   child.unref();
   fs.closeSync(log);
+  return () => exited;
+}
+
+/** Starts `simfleet serve` in the background when nothing answers, so agents never have to. */
+async function startServer(): Promise<void> {
+  const logDirectory = path.join(os.homedir(), "Library", "Logs", "simfleet");
+  fs.mkdirSync(logDirectory, { recursive: true });
+  const serverExited = kickstartLaunchAgent() ? () => false : spawnDetachedServer(logDirectory);
   const deadline = Date.now() + SERVER_START_TIMEOUT_MS;
-  while (Date.now() < deadline && !exited) {
+  while (Date.now() < deadline && !serverExited()) {
     await new Promise((resolve) => setTimeout(resolve, 500));
     try {
       await fetch(new URL("/api/v1/capabilities", baseUrl), { signal: AbortSignal.timeout(1000) });

@@ -89,6 +89,39 @@ simfleet emu boot Pixel_8_API_35                      # headless, 2 GB guest RAM
 simfleet lane up android                              # adb reverse + dev-client deep link on launch
 ```
 
+### Keep the server running with launchd
+
+A CLI call that finds no server starts one detached. To have the server start at login and restart
+after a crash, install a launch agent labelled `dev.simfleet.serve`: when it is loaded, the CLI
+restarts the server through `launchctl kickstart` instead of starting a second copy beside it.
+
+Save as `~/Library/LaunchAgents/dev.simfleet.serve.plist`, with `PATH` holding the tools a lane needs
+(node, adb, emulator, pod) and `WorkingDirectory` set to the app's checkout:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>dev.simfleet.serve</string>
+	<key>ProgramArguments</key>
+	<array><string>/path/to/bun</string><string>/path/to/simfleet/bin/simfleet.ts</string><string>serve</string></array>
+	<key>WorkingDirectory</key><string>/path/to/your-app</string>
+	<key>EnvironmentVariables</key>
+	<dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+	<key>StandardOutPath</key><string>/Users/you/Library/Logs/simfleet/serve.log</string>
+	<key>StandardErrorPath</key><string>/Users/you/Library/Logs/simfleet/serve.log</string>
+</dict>
+</plist>
+```
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.simfleet.serve.plist
+launchctl kickstart -k gui/$(id -u)/dev.simfleet.serve   # restart after upgrading simfleet
+```
+
 ## Using the dashboard
 
 Open http://127.0.0.1:8790 (or click the menu-bar icon). The wall shows every simulator and emulator
