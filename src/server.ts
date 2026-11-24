@@ -30,7 +30,6 @@ import {
 import {
   ANDROID_BUTTONS,
   configureAndLaunchAndroid,
-  createAvdFrom,
   describeEmulatorUi,
   emulatorAction,
   emulatorDefinition,
@@ -57,6 +56,7 @@ import {
 } from "./android-stream";
 import {
   AGENT_HEADER,
+  OPERATOR_HEADER,
   SESSION_HEADER,
   IDLE_LEASE_MS,
   agentHoldsLease,
@@ -69,17 +69,27 @@ import {
   sameAgent,
 } from "./agents";
 import {
-  inAvdPool,
-  iosLaneCandidates,
-  newestIphoneSpec,
-  nextCreatedAvdName,
+  LanePoolFullError,
+  createAgentDeviceStateDirectory,
+  explicitLaneDevice,
+  holdersOtherThan,
+  laneKindFor,
+  lanePoolCandidates,
+  laneStopRefusal,
   pickLaneDevice,
+  removeAgentDeviceStateDirectory,
+  stockPoolMembers,
   type LaneDeviceCandidate,
-  type SimulatorRuntime,
+  type LaneKind,
 } from "./lanes";
 import { bundleStatus, launchMarker } from "./bundle";
 import { assertDiskFloor } from "./disk";
-import { createRebundledRelease, ensureNativeShell, nativeBuildPlan } from "./native";
+import {
+  createRebundledRelease,
+  ensureNativeShell,
+  nativeBuildPlan,
+  nativeIdentifierFor,
+} from "./native";
 import { createFleetWorktree } from "./worktree";
 import {
   allocatePort,
@@ -584,13 +594,25 @@ function activeLanes(): FleetSession[] {
 }
 
 function assertDeviceFree(deviceId: string, caller: AgentIdentity | null): void {
-  const others = deviceHolders(deviceId, activeLanes()).filter(
-    (holder) => !caller || !sameAgent(holder, caller),
-  );
+  const others = holdersOtherThan(deviceHolders(deviceId, activeLanes()), caller);
   if (others.length) {
     const names = new Set(others.map((holder) => `${holder.agent}:${holder.sessionId}`));
     throw new HttpError(`Device ${deviceId} is held by ${[...names].join(", ")}`, 409);
   }
+}
+
+function requestFromDashboard(request: Request): boolean {
+  return request.headers.get(OPERATOR_HEADER) === "dashboard";
+}
+
+function assertCallerMayDrive(request: Request, deviceId: string): void {
+  if (requestFromDashboard(request)) return;
+  assertDeviceFree(deviceId, requestIdentity(request));
+}
+
+function assertCallerMayWatch(request: Request, deviceId: string): void {
+  const caller = requestIdentity(request);
+  if (caller) assertDeviceFree(deviceId, caller);
 }
 
 type LaneInput = {
@@ -603,6 +625,7 @@ type LaneInput = {
   owner: AgentIdentity | null;
   bootedByLane?: boolean;
   stock?: boolean;
+  tablet?: boolean;
 };
 
 function replacesBootedLane(sessions: FleetSession[], input: LaneInput): boolean {
@@ -678,7 +701,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
     simulatorUdid: input.simulatorUdid,
     environment: input.environment,
     mode: input.mode,
-    bundleId: variant.bundleId,
+    bundleId: nativeIdentifierFor(platform, input.mode),
     port,
     metroPid: null,
     logPath: logPathFor(id),
@@ -688,6 +711,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
       ? { bootedByLane: true }
       : {}),
     ...(input.stock ? { stock: true } : {}),
+    ...(input.tablet ? { tablet: true } : {}),
   };
   const session: FleetSession =
     input.mode === "debug"
@@ -712,6 +736,9 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
 }
 
 async function startSession(request: Request): Promise<Response> {
+  if (!requestFromDashboard(request)) {
+    return errorResponse("Only the dashboard starts a lane on a chosen device; agents use `simfleet lane up`", 403);
+  }
   const input = await body(request);
   if (
     typeof input.worktreePath !== "string" ||
@@ -760,6 +787,7 @@ async function stopLane(session: FleetSession): Promise<{ deviceShutdown: boolea
     if (session.owner) {
       releaseAttachment(session.simulatorUdid, session.owner.agent, session.owner.sessionId);
     }
+    removeAgentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
     invalidateStatus();
     return true;
   });
@@ -768,20 +796,21 @@ async function stopLane(session: FleetSession): Promise<{ deviceShutdown: boolea
   return { deviceShutdown: true };
 }
 
-async function stopSession(id: string, caller: AgentIdentity | null): Promise<Response> {
+async function stopSession(
+  id: string,
+  caller: AgentIdentity | null,
+  fromDashboard: boolean,
+): Promise<Response> {
   const session = loadState().sessions.find((candidate) => candidate.id === id);
   if (!session) return errorResponse("Unknown fleet session", 404);
-  if (
-    caller &&
-    session.owner &&
-    !sameAgent(caller, session.owner) &&
-    agentHoldsLease(session.owner)
-  ) {
-    return errorResponse(
-      `Lane ${id} belongs to ${session.owner.agent}:${session.owner.sessionId}`,
-      409,
-    );
-  }
+  const refusal = laneStopRefusal(
+    id,
+    session.owner,
+    caller,
+    session.owner ? agentHoldsLease(session.owner) : false,
+    fromDashboard,
+  );
+  if (refusal) return errorResponse(refusal, caller ? 409 : 400);
   return json({ stopped: id, ...(await stopLane(session)) });
 }
 
@@ -791,108 +820,40 @@ type LaneAcquireJob = {
   startedAt: string;
   result?: unknown;
   error?: string;
+  poolHolders?: string[];
 };
 const laneAcquireJobs = new Map<string, LaneAcquireJob>();
 
-/**
- * Slim and stock devices are separate pools, so a lane never reboots a device
- * into the other profile. Android pools are declared per AVD; on iOS a device
- * is stock when the fleet recorded a stock boot for it.
- */
-async function laneDeviceCandidates(
-  platform: DevicePlatform,
-  stock: boolean,
-): Promise<LaneDeviceCandidate[]> {
+async function laneDevices(platform: DevicePlatform): Promise<LaneDeviceCandidate[]> {
   const processes = await getProcesses();
   if (platform === "android") {
-    const pool = stock ? PROJECT_CONFIG.lanes?.androidStockAvds : PROJECT_CONFIG.lanes?.androidAvds;
-    if (stock && !pool) {
-      throw new HttpError("Stock Android lanes need lanes.androidStockAvds in project.json", 409);
-    }
-    const emulators = (await getEmulators(processes)).filter(
-      (emulator) => !pool || inAvdPool(pool, emulator.avd),
-    );
-    return emulators.map((emulator) => ({
+    return (await getEmulators(processes)).map((emulator) => ({
       id: emulator.avd,
-      name: emulator.displayName,
+      name: emulator.avd,
       state: emulator.state,
     }));
   }
-  const stockDevices = new Set(slimOptOuts().map((optOut) => optOut.deviceId));
-  const simulators = (await getSimulators(processes)).filter(
-    (simulator) => stockDevices.has(simulator.udid) === stock,
-  );
-  return iosLaneCandidates(
-    simulators.map((simulator) => ({
-      id: simulator.udid,
-      name: simulator.name,
-      state: simulator.state,
-      runtime: simulator.runtime,
-    })),
-  );
+  return (await getSimulators(processes)).map((simulator) => ({
+    id: simulator.udid,
+    name: simulator.name,
+    state: simulator.state,
+    runtime: simulator.runtime,
+  }));
 }
 
-/** Every iOS device is taken, so the fleet adds one; it stays for later lanes to reuse. */
-async function createLaneSimulator(
-  existing: LaneDeviceCandidate[],
-  stock: boolean,
-): Promise<LaneDeviceCandidate> {
-  const { runtimes } = (await getSimulatorCreationOptions()) as { runtimes: SimulatorRuntime[] };
-  const spec = newestIphoneSpec(runtimes);
-  if (!spec) throw new HttpError("No iOS runtime with an iPhone device type is installed", 409);
-  const label = stock ? "simfleet stock" : "simfleet";
-  let index = 1;
-  while (existing.some((candidate) => candidate.name === `${spec.name} (${label} ${index})`)) index += 1;
-  const name = `${spec.name} (${label} ${index})`;
-  const udid = await createSimulator(name, spec.deviceTypeIdentifier, spec.runtimeIdentifier);
-  return { id: udid, name, state: "Shutdown" };
-}
-
-const MIN_FREE_BYTES_FOR_EMULATOR = 4 * 1024 ** 3;
-
-/** Every Android device is taken, so the fleet copies the pool's first AVD; the copy stays for later lanes to reuse. */
-async function createLaneEmulator(stock: boolean): Promise<LaneDeviceCandidate> {
-  const pool = stock ? PROJECT_CONFIG.lanes?.androidStockAvds : PROJECT_CONFIG.lanes?.androidAvds;
-  const installed = listInstalledAvds().map((avd) => avd.name);
-  const template = (pool || installed).find((name) => installed.includes(name));
-  if (!template) throw new HttpError("No AVD is installed to copy for a lane; create one first", 409);
-  const memory = await getHostMemory();
-  if (memory.freePercent !== null) {
-    const freeBytes = (memory.totalBytes * memory.freePercent) / 100;
-    if (freeBytes < MIN_FREE_BYTES_FOR_EMULATOR) {
-      throw new HttpError(
-        `No free android device, and ${(freeBytes / 1024 ** 3).toFixed(1)} GiB of free RAM is too little to add an emulator`,
-        409,
-      );
-    }
-  }
-  const name = nextCreatedAvdName(template, installed);
-  createAvdFrom(template, name);
-  console.info(
-    `${new Date().toISOString()} [sim-fleet] lane-emulator`,
-    JSON.stringify({ event: "created", avd: name, template }),
-  );
-  return { id: name, name: name.replaceAll("_", " "), state: "Shutdown" };
-}
-
-function laneDeviceUnavailable(
-  deviceId: string,
-  stock: boolean,
-  candidates: LaneDeviceCandidate[],
-  lanes: FleetSession[],
-): string {
-  if (!candidates.some((candidate) => candidate.id === deviceId)) {
-    return `Device ${deviceId} is not in the ${stock ? "stock" : "slim"} pool`;
-  }
+function deviceUnavailableReason(deviceId: string, lanes: FleetSession[]): string {
   const lane = lanes.find((candidate) => candidate.simulatorUdid === deviceId);
-  if (lane) return `Device ${deviceId} is in lane ${lane.id}`;
+  if (lane) {
+    const owner = lane.owner ? ` (${lane.owner.agent}:${lane.owner.sessionId})` : "";
+    return `in lane ${lane.id}${owner}`;
+  }
   const holders = new Set(
     deviceHolders(deviceId, lanes).map((holder) => `${holder.agent}:${holder.sessionId}`),
   );
-  if (holders.size) return `Device ${deviceId} is held by ${[...holders].join(", ")}`;
+  if (holders.size) return `held by ${[...holders].join(", ")}`;
   const operation = emulatorOperations.get(deviceId) || simulatorOperations.get(deviceId);
-  if (operation) return `Device ${deviceId} is running ${operation.action}; retry when it finishes`;
-  return `Device ${deviceId} is booted outside the fleet`;
+  if (operation) return `running ${operation.action}`;
+  return "booted outside the fleet";
 }
 
 type AcquireInput = {
@@ -900,7 +861,7 @@ type AcquireInput = {
   platform: DevicePlatform;
   environment: AppEnvironment;
   deviceId?: string;
-  stock: boolean;
+  kind: LaneKind;
   owner: AgentIdentity;
 };
 
@@ -924,34 +885,46 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
         409,
       );
     }
-    if (existing && Boolean(existing.stock) !== input.stock) {
+    if (existing && laneKindFor(existing) !== input.kind) {
       throw new HttpError(
-        `This worktree already has a ${existing.stock ? "stock" : "slim"} ${input.platform} lane; run simfleet lane down first`,
+        `This worktree already has a ${laneKindFor(existing)} ${input.platform} lane; run simfleet lane down first`,
         409,
       );
     }
     if (existing) return { session: existing, needsBoot: false, reused: true };
     const lanes = activeLanes();
-    const candidates = (await laneDeviceCandidates(input.platform, input.stock)).filter(
-      (candidate) => !input.deviceId || candidate.id === input.deviceId,
-    );
-    const picked = pickLaneDevice(
+    const devices = await laneDevices(input.platform);
+    const pool = lanePoolCandidates(devices, PROJECT_CONFIG.lanes, input.platform, input.kind);
+    const candidates = input.deviceId
+      ? [
+          explicitLaneDevice(
+            devices,
+            pool,
+            PROJECT_CONFIG.lanes,
+            input.platform,
+            input.kind,
+            input.deviceId,
+          ),
+        ]
+      : pool;
+    if (!candidates.length) {
+      throw new HttpError(
+        `No ${input.kind} ${input.platform} lane device is installed; create the devices the project's lanes config lists`,
+        409,
+      );
+    }
+    const device = pickLaneDevice(
       candidates,
       input.owner,
       (deviceId) => deviceHolders(deviceId, lanes),
       (deviceId) => lanes.some((lane) => lane.simulatorUdid === deviceId),
     );
-    const device =
-      picked ||
-      (input.deviceId
-        ? null
-        : input.platform === "ios"
-          ? await createLaneSimulator(candidates, input.stock)
-          : await createLaneEmulator(input.stock));
     if (!device) {
-      throw new HttpError(
-        laneDeviceUnavailable(input.deviceId!, input.stock, candidates, lanes),
-        409,
+      throw new LanePoolFullError(
+        `Every ${input.kind} ${input.platform} lane device is taken`,
+        candidates.map(
+          (candidate) => `${candidate.name} ${deviceUnavailableReason(candidate.id, lanes)}`,
+        ),
       );
     }
     const needsBoot = device.state === "Shutdown";
@@ -963,20 +936,19 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
       mode: "debug",
       owner: input.owner,
       bootedByLane: needsBoot,
-      stock: input.stock,
+      stock: input.kind !== "slim",
+      tablet: input.kind === "tablet",
     });
     return { session, needsBoot, reused: false };
   });
   const { session } = reserved;
+  const stock = Boolean(session.stock);
   if (reserved.needsBoot) {
     try {
       if (input.platform === "android") {
-        await runEmulatorAction("boot", session.simulatorUdid, {
-          headless: true,
-          stock: input.stock,
-        });
+        await runEmulatorAction("boot", session.simulatorUdid, { headless: true, stock });
       } else {
-        await runSimulatorAction(input.stock ? "boot-stock" : "boot", session.simulatorUdid);
+        await runSimulatorAction(stock ? "boot-stock" : "boot", session.simulatorUdid);
       }
     } catch (error) {
       await stopLane(session).catch(() => undefined);
@@ -992,13 +964,16 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
     lane: session,
     laneId: session.id,
     platform: input.platform,
+    appId: session.bundleId,
+    agentDeviceStateDir: createAgentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id),
     deviceId: session.simulatorUdid,
     ...(input.platform === "android" ? { serial: await serialForAvd(session.simulatorUdid) } : {}),
     port: session.port,
     metroUrl: `http://${FLEET_CONFIG.host}:${session.port}`,
     reused: reserved.reused,
     bootedByLane: Boolean(session.bootedByLane),
-    stock: Boolean(session.stock),
+    stock,
+    tablet: Boolean(session.tablet),
   };
 }
 
@@ -1023,6 +998,7 @@ function startLaneAcquireJob(input: AcquireInput): LaneAcquireJob {
     (error) => {
       job.status = "failed";
       job.error = error instanceof Error ? error.message : String(error);
+      if (error instanceof LanePoolFullError) job.poolHolders = error.holders;
     },
   );
   return job;
@@ -1549,6 +1525,7 @@ const server = Bun.serve<ControlSocketData>({
         if (!(await androidStreamAvailable())) {
           return errorResponse("scrcpy is not installed; install it with `brew install scrcpy`", 501);
         }
+        assertCallerMayWatch(request, avd);
         recordTouch(request, avd, "android");
         if (server.upgrade(request, { data: { kind: "android", avd } })) return;
         return errorResponse("Could not open emulator stream WebSocket", 502);
@@ -1666,6 +1643,9 @@ const server = Bun.serve<ControlSocketData>({
         return json(await getSimulatorCreationOptions());
       }
       if (request.method === "POST" && url.pathname === "/api/v1/simulators") {
+        if (!requestFromDashboard(request)) {
+          return errorResponse("Only the dashboard creates simulators; lanes use the configured pool", 403);
+        }
         const input = await body(request);
         if (
           typeof input.name !== "string" ||
@@ -1757,6 +1737,7 @@ const server = Bun.serve<ControlSocketData>({
         if (!isAvdName(avd)) return errorResponse("Invalid AVD name");
         const operation = emulatorMatch[2];
         if (request.method === "GET" && operation === "screenshot") {
+          assertCallerMayWatch(request, avd);
           return new Response(new Blob([(await emulatorScreenshot(avd)) as Uint8Array<ArrayBuffer>]), {
             headers: { "content-type": "image/png", "cache-control": "no-store" },
           });
@@ -1773,11 +1754,13 @@ const server = Bun.serve<ControlSocketData>({
           if (point && (!Number.isFinite(point.x) || !Number.isFinite(point.y))) {
             return errorResponse("x and y must be finite numbers");
           }
+          assertCallerMayWatch(request, avd);
           recordTouch(request, avd, "android");
           return json({ tree: await describeEmulatorUi(avd, point) });
         }
         if (request.method === "POST" && operation === "input") {
           const input = parseAndroidInput(await body(request));
+          assertCallerMayDrive(request, avd);
           recordTouch(request, avd, "android");
           await sendEmulatorInput(avd, input);
           return json({ ok: true, inputKind: input.kind, avd });
@@ -1796,6 +1779,7 @@ const server = Bun.serve<ControlSocketData>({
               stock: input.stock === true,
             };
           }
+          assertCallerMayDrive(request, avd);
           recordTouch(request, avd, "android");
           const id = `emu-${action}-${avd.slice(0, 16)}-${Date.now().toString(36)}`;
           const job: EmulatorActionJob = {
@@ -1831,6 +1815,7 @@ const server = Bun.serve<ControlSocketData>({
         /^\/api(?:\/v1)?\/simulators\/([A-F0-9-]+)\/screenshot$/i,
       );
       if (request.method === "GET" && screenshotMatch) {
+        assertCallerMayWatch(request, screenshotMatch[1]);
         return new Response(new Blob([(await screenshot(screenshotMatch[1])) as Uint8Array<ArrayBuffer>]), {
           headers: { "content-type": "image/jpeg", "cache-control": "no-store" },
         });
@@ -1847,6 +1832,7 @@ const server = Bun.serve<ControlSocketData>({
         if (point && (!Number.isFinite(point.x) || !Number.isFinite(point.y))) {
           return errorResponse("x and y must be finite numbers");
         }
+        assertCallerMayWatch(request, uiMatch[1]);
         recordTouch(request, uiMatch[1], "ios");
         return json({ tree: await describeSimulatorUi(uiMatch[1], point) });
       }
@@ -1860,6 +1846,7 @@ const server = Bun.serve<ControlSocketData>({
           const input = await body(request).catch(() => ({}) as Record<string, unknown>);
           if (input.stock === true) action = "boot-stock";
         }
+        assertCallerMayDrive(request, simulatorUdid);
         recordTouch(request, simulatorUdid, "ios");
         const id = `sim-${action}-${simulatorUdid.slice(0, 8)}-${Date.now().toString(36)}`;
         const job: SimulatorActionJob = {
@@ -1894,6 +1881,7 @@ const server = Bun.serve<ControlSocketData>({
       const inputMatch = url.pathname.match(/^\/api\/v1\/simulators\/([A-F0-9-]+)\/input$/i);
       if (request.method === "POST" && inputMatch) {
         const input = parseSimulatorInput(await body(request));
+        assertCallerMayDrive(request, inputMatch[1]);
         recordTouch(request, inputMatch[1], "ios");
         await sendSimulatorInput(inputMatch[1], input);
         return json({ ok: true, inputKind: input.kind, simulatorUdid: inputMatch[1] });
@@ -1912,7 +1900,8 @@ const server = Bun.serve<ControlSocketData>({
           (input.platform !== "ios" && input.platform !== "android") ||
           !isAppEnvironment(environment) ||
           (input.deviceId !== undefined && typeof input.deviceId !== "string") ||
-          (input.stock !== undefined && typeof input.stock !== "boolean")
+          (input.stock !== undefined && typeof input.stock !== "boolean") ||
+          (input.tablet !== undefined && typeof input.tablet !== "boolean")
         ) {
           return errorResponse("worktreePath and platform=ios|android are required");
         }
@@ -1922,7 +1911,7 @@ const server = Bun.serve<ControlSocketData>({
           platform: input.platform,
           environment,
           deviceId: input.deviceId,
-          stock: input.stock === true,
+          kind: laneKindFor({ stock: input.stock === true, tablet: input.tablet === true }),
           owner,
         });
         return json(
@@ -1947,7 +1936,7 @@ const server = Bun.serve<ControlSocketData>({
       );
       if (request.method === "POST" && sessionMatch) {
         if (sessionMatch[2] === "stop") {
-          return await stopSession(sessionMatch[1], requestIdentity(request));
+          return await stopSession(sessionMatch[1], requestIdentity(request), requestFromDashboard(request));
         }
         if (sessionMatch[2] === "launch") {
           const session = loadState().sessions.find(
@@ -2114,6 +2103,7 @@ async function autoSlimTick(): Promise<void> {
   autoSlimRunning = true;
   try {
     const optedOut = new Set(slimOptOuts().map((entry) => entry.deviceId));
+    const stockPool = stockPoolMembers(PROJECT_CONFIG.lanes);
     const processes = await getProcesses();
     const [simulators, simSlim, emulators, toolchain] = await Promise.all([
       getSimulators(processes),
@@ -2128,7 +2118,9 @@ async function autoSlimTick(): Promise<void> {
       const slim = simSlim.devices.find((device) => device.udid === simulator.udid);
       if (!simSlim.installed || simSlim.stale || !slim || (slim.managedDisabled || 0) > 0) continue;
       const entry = { deviceId: simulator.udid, platform: "ios" as const };
-      if (optedOut.has(simulator.udid)) {
+      if (stockPool.has(simulator.name)) {
+        report.push({ ...entry, status: "opted-out", reason: "in a stock lane pool" });
+      } else if (optedOut.has(simulator.udid)) {
         report.push({ ...entry, status: "opted-out", reason: "restored or booted stock on request" });
       } else if (simulator.uptimeSeconds !== null && simulator.uptimeSeconds <= IOS_FRESH_BOOT_SECONDS) {
         const status = autoSlimLaunch(simulator.udid, "ios", () =>
@@ -2148,7 +2140,9 @@ async function autoSlimTick(): Promise<void> {
       if (emulator.state !== "Booted" || !emulator.avdSlim || emulator.avdSlim.slimmed) continue;
       if (emulatorOperations.has(emulator.avd)) continue;
       const entry = { deviceId: emulator.avd, platform: "android" as const };
-      if (optedOut.has(emulator.avd)) {
+      if (stockPool.has(emulator.avd)) {
+        report.push({ ...entry, status: "opted-out", reason: "in a stock lane pool" });
+      } else if (optedOut.has(emulator.avd)) {
         report.push({ ...entry, status: "opted-out", reason: "restored or booted stock on request" });
       } else if (!toolchain.avdslim.installed) {
         report.push({ ...entry, status: "unavailable", reason: "avdslim is not installed" });

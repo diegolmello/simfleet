@@ -1,7 +1,106 @@
+import fs from "node:fs";
+import path from "node:path";
 import { sameAgent } from "./agents";
-import type { AgentIdentity } from "./state";
+import type { ProjectConfigFile } from "./config";
+import type { AgentIdentity, DevicePlatform } from "./state";
 
 export type LaneDeviceCandidate = { id: string; name: string; state: string; runtime?: string };
+
+export type LaneKind = "slim" | "stock" | "tablet";
+
+export const LANE_KINDS: readonly LaneKind[] = ["slim", "stock", "tablet"];
+
+type LanesConfig = NonNullable<ProjectConfigFile["lanes"]>;
+
+export const LANE_POOL_KEYS: Record<DevicePlatform, Record<LaneKind, keyof LanesConfig>> = {
+  ios: { slim: "iosSimulators", stock: "iosStockSimulators", tablet: "iosTabletSimulators" },
+  android: { slim: "androidAvds", stock: "androidStockAvds", tablet: "androidTabletAvds" },
+};
+
+export class LanePoolFullError extends Error {
+  constructor(
+    message: string,
+    readonly holders: string[],
+  ) {
+    super(message);
+  }
+}
+
+export function laneKindFor(options: { stock?: boolean; tablet?: boolean }): LaneKind {
+  if (options.tablet) return "tablet";
+  return options.stock ? "stock" : "slim";
+}
+
+export function lanePool(
+  lanes: LanesConfig | undefined,
+  platform: DevicePlatform,
+  kind: LaneKind,
+): string[] | undefined {
+  return lanes?.[LANE_POOL_KEYS[platform][kind]];
+}
+
+export function poolKindOf(
+  lanes: LanesConfig | undefined,
+  platform: DevicePlatform,
+  deviceName: string,
+): LaneKind | null {
+  return LANE_KINDS.find((kind) => lanePool(lanes, platform, kind)?.includes(deviceName)) ?? null;
+}
+
+export function stockPoolMembers(lanes: LanesConfig | undefined): Set<string> {
+  const platforms: DevicePlatform[] = ["ios", "android"];
+  return new Set(
+    platforms.flatMap((platform) => [
+      ...(lanePool(lanes, platform, "stock") || []),
+      ...(lanePool(lanes, platform, "tablet") || []),
+    ]),
+  );
+}
+
+export function lanePoolCandidates(
+  devices: LaneDeviceCandidate[],
+  lanes: LanesConfig | undefined,
+  platform: DevicePlatform,
+  kind: LaneKind,
+): LaneDeviceCandidate[] {
+  const pool = lanePool(lanes, platform, kind);
+  if (pool) {
+    return newestRuntimeFirst(devices.filter((device) => pool.includes(device.name))).sort(
+      (left, right) => pool.indexOf(left.name) - pool.indexOf(right.name),
+    );
+  }
+  if (kind !== "slim") {
+    throw new Error(
+      `${platform} ${kind} lanes need lanes.${LANE_POOL_KEYS[platform][kind]} in project.json`,
+    );
+  }
+  const unpooled = devices.filter((device) => poolKindOf(lanes, platform, device.name) === null);
+  return platform === "ios" ? iosLaneCandidates(unpooled) : unpooled;
+}
+
+export function explicitLaneDevice(
+  devices: LaneDeviceCandidate[],
+  candidates: LaneDeviceCandidate[],
+  lanes: LanesConfig | undefined,
+  platform: DevicePlatform,
+  kind: LaneKind,
+  deviceId: string,
+): LaneDeviceCandidate {
+  const matches = (device: LaneDeviceCandidate) => device.id === deviceId || device.name === deviceId;
+  const candidate = candidates.find(matches);
+  if (candidate) return candidate;
+  const device = devices.find(matches);
+  const poolKind = device ? poolKindOf(lanes, platform, device.name) : null;
+  if (poolKind) {
+    const flag = poolKind === "slim" ? "without --stock or --tablet" : `with --${poolKind}`;
+    throw new Error(`Device ${deviceId} is in the ${poolKind} pool; run simfleet lane up ${platform} ${flag}`);
+  }
+  const pool = lanePool(lanes, platform, kind);
+  const allowed = pool
+    ? `lanes.${LANE_POOL_KEYS[platform][kind]} (${pool.join(", ")})`
+    : `the ${kind} ${platform} lane devices`;
+  throw new Error(`Device ${deviceId} is not in ${allowed}`);
+}
 
 /**
  * A lane takes a device only when no other session can be using it: a booted
@@ -29,6 +128,42 @@ export function pickLaneDevice(
   return claimedByCaller || unclaimedShutdown || null;
 }
 
+export function holdersOtherThan(
+  holders: AgentIdentity[],
+  caller: AgentIdentity | null,
+): AgentIdentity[] {
+  return holders.filter((holder) => !caller || !sameAgent(holder, caller));
+}
+
+export function laneStopRefusal(
+  laneId: string,
+  owner: AgentIdentity | undefined,
+  caller: AgentIdentity | null,
+  ownerHoldsLease: boolean,
+  fromDashboard = false,
+): string | null {
+  if (fromDashboard) return null;
+  if (!caller) return `Stopping lane ${laneId} needs the caller's agent session identity`;
+  if (owner && !sameAgent(caller, owner) && ownerHoldsLease) {
+    return `Lane ${laneId} belongs to ${owner.agent}:${owner.sessionId}`;
+  }
+  return null;
+}
+
+export function agentDeviceStateDirectory(stateRoot: string, laneId: string): string {
+  return path.join(stateRoot, "agent-device", laneId);
+}
+
+export function createAgentDeviceStateDirectory(stateRoot: string, laneId: string): string {
+  const directory = agentDeviceStateDirectory(stateRoot, laneId);
+  fs.mkdirSync(directory, { recursive: true });
+  return directory;
+}
+
+export function removeAgentDeviceStateDirectory(stateRoot: string, laneId: string): void {
+  fs.rmSync(agentDeviceStateDirectory(stateRoot, laneId), { recursive: true, force: true });
+}
+
 function runtimeVersion(text = ""): number[] {
   return (text.match(/\d+/g) || []).map(Number);
 }
@@ -41,61 +176,15 @@ function compareVersions(left: number[], right: number[]): number {
   return 0;
 }
 
-const CREATED_AVD_INFIX = "_simfleet_";
-
-/** A pool holds its configured AVDs and the copies the fleet made of them. */
-export function inAvdPool(pool: string[], avd: string): boolean {
-  return pool.some(
-    (member) =>
-      avd === member ||
-      (avd.startsWith(`${member}${CREATED_AVD_INFIX}`) &&
-        /^\d+$/.test(avd.slice(member.length + CREATED_AVD_INFIX.length))),
+function newestRuntimeFirst(devices: LaneDeviceCandidate[]): LaneDeviceCandidate[] {
+  return [...devices].sort(
+    (left, right) =>
+      compareVersions(runtimeVersion(right.runtime), runtimeVersion(left.runtime)) ||
+      left.name.localeCompare(right.name),
   );
-}
-
-export function nextCreatedAvdName(template: string, installed: string[]): string {
-  let index = 1;
-  while (installed.includes(`${template}${CREATED_AVD_INFIX}${index}`)) index += 1;
-  return `${template}${CREATED_AVD_INFIX}${index}`;
 }
 
 /** iPhones only, newest runtime first, so lanes run on the current iOS. */
 export function iosLaneCandidates(simulators: LaneDeviceCandidate[]): LaneDeviceCandidate[] {
-  return simulators
-    .filter((simulator) => simulator.name.startsWith("iPhone"))
-    .sort(
-      (left, right) =>
-        compareVersions(runtimeVersion(right.runtime), runtimeVersion(left.runtime)) ||
-        left.name.localeCompare(right.name),
-    );
-}
-
-export type SimulatorRuntime = {
-  identifier: string;
-  platform?: string;
-  version: string;
-  isAvailable: boolean;
-  supportedDeviceTypes?: Array<{ identifier: string; name: string; productFamily?: string }>;
-};
-
-/** The newest plain "iPhone N" on the newest iOS runtime that has one, for new lane simulators. */
-export function newestIphoneSpec(
-  runtimes: SimulatorRuntime[],
-): { name: string; deviceTypeIdentifier: string; runtimeIdentifier: string } | null {
-  const iosRuntimes = runtimes
-    .filter((runtime) => runtime.platform === "iOS" && runtime.isAvailable)
-    .sort((left, right) => compareVersions(runtimeVersion(right.version), runtimeVersion(left.version)));
-  for (const runtime of iosRuntimes) {
-    const iphones = (runtime.supportedDeviceTypes || [])
-      .filter((deviceType) => /^iPhone \d+$/.test(deviceType.name))
-      .sort((left, right) => compareVersions(runtimeVersion(right.name), runtimeVersion(left.name)));
-    if (iphones[0]) {
-      return {
-        name: iphones[0].name,
-        deviceTypeIdentifier: iphones[0].identifier,
-        runtimeIdentifier: runtime.identifier,
-      };
-    }
-  }
-  return null;
+  return newestRuntimeFirst(simulators.filter((simulator) => simulator.name.startsWith("iPhone")));
 }

@@ -68,7 +68,7 @@ export function platformForDevice(deviceId: string): NativePlatform {
     : "android";
 }
 
-function nativeIdentifierFor(platform: NativePlatform, mode: BuildMode): string {
+export function nativeIdentifierFor(platform: NativePlatform, mode: BuildMode): string {
   return platform === "ios" ? NATIVE_SHELLS[mode].bundleId : androidPackageFor(mode);
 }
 

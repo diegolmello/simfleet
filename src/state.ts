@@ -25,6 +25,7 @@ export type FleetSession = {
   bootedByLane?: boolean;
   /** The lane runs on a stock (unslimmed) device. */
   stock?: boolean;
+  tablet?: boolean;
 };
 
 export type AgentIdentity = { agent: string; sessionId: string };

@@ -20,7 +20,7 @@ Each environment in `.sim-fleet/project.json` owns a non-overlapping range:
 }
 ```
 
-`lane start` takes the next free port in the lane's range, starts Metro there from the worktree, and records the lease. Nothing else chooses ports, so two agents can never race for one. Inspect leases with:
+A lane takes the next free port in the lane's range, starts Metro there from the worktree, and records the lease. Nothing else chooses ports, so two agents can never race for one. Inspect leases with:
 
 ```bash
 simfleet ports
@@ -28,10 +28,31 @@ simfleet ports
 
 A debug lane can ask for a specific `preferredPort` inside its range; it is accepted only when free.
 
+## Device pools
+
+`simfleet lane up` gives the calling agent session a lane on a device from a fixed pool the project lists under `lanes` in `.sim-fleet/project.json` (see [Configuration](/docs/configuration)):
+
+```bash
+simfleet lane up ios                    # slim pool: lanes.iosSimulators
+simfleet lane up ios --stock            # stock pool: lanes.iosStockSimulators
+simfleet lane up android --tablet       # tablet pool (always stock): lanes.androidTabletAvds
+simfleet lane up ios development "iPhone 17 (simfleet 2)"   # a specific pool device
+```
+
+It takes the first listed device that is shut down and unclaimed, or one this session already claims. The fleet never creates simulators or emulators. When every pool device is taken, `lane up` prints one line on stderr naming the holders and retries until a device frees, for 30 minutes by default (`--wait <seconds>`; `--wait 0` fails at once). If time runs out it exits non-zero with the holders listed. An explicit device outside the pool for the flags given is an error.
+
+stdout stays JSON: `laneId`, `deviceId` (`serial` on Android), `port`, `metroUrl`, `appId` (the iOS bundle identifier or the Android package), and `agentDeviceStateDir`, a directory under the fleet state directory that `lane up` creates and `lane down` removes. stderr also prints `export AGENT_DEVICE_STATE_DIR="<dir>"`, so every agent-device command for the lane uses its own state.
+
+```bash
+simfleet lane down <lane-id>            # Metro, port, claim, state dir, and the device the lane booted
+```
+
+`lane down` needs the caller's agent session identity, and refuses a lane another live session owns.
+
 ## Lifecycle
 
 ```bash
-simfleet lane start <worktree> <device> [environment] [debug|release] [preferredPort]
+simfleet lane up ios|android [environment] [--stock] [--tablet]
 simfleet lane launch <lane-id>        # waits up to 15 s for Metro health, then opens the app
 simfleet lane open-url <lane-id> buy  # a path uses the lane's scheme; a full URL passes through
 simfleet lane wait <lane-id>          # blocks until the app loaded its JS bundle (or `lane launch --wait`)
@@ -39,7 +60,7 @@ simfleet lane log <lane-id>           # Metro output
 simfleet lane stop <lane-id>          # stops only the Metro process group this lane owns
 ```
 
-Lane creation **fails instead of stealing**: a device, worktree, or port already in use by another lane is an error, not a takeover.
+Lane creation **fails instead of stealing**: a device, worktree, or port already in use by another lane is an error, not a takeover. Booting, shutting down, slimming, restoring, sending input to, or reading the UI or a screenshot of a device another session holds fails with 409 naming the holder; the holder and unheld devices work as usual. The dashboard, which sends no agent identity, can still watch held devices but cannot drive them.
 
 ## Debug and release
 

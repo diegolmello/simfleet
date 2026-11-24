@@ -1,11 +1,21 @@
 import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
-  inAvdPool,
+  agentDeviceStateDirectory,
+  createAgentDeviceStateDirectory,
+  explicitLaneDevice,
+  holdersOtherThan,
+  laneKindFor,
+  lanePoolCandidates,
+  laneStopRefusal,
   iosLaneCandidates,
-  newestIphoneSpec,
-  nextCreatedAvdName,
   pickLaneDevice,
+  removeAgentDeviceStateDirectory,
+  stockPoolMembers,
 } from "../src/lanes";
+import { nativeIdentifierFor } from "../src/native";
 
 const me = { agent: "claude", sessionId: "me" };
 const other = { agent: "claude", sessionId: "other" };
@@ -61,31 +71,160 @@ describe("lane device selection", () => {
   });
 });
 
-describe("lane simulator creation", () => {
-  test("uses the newest plain iPhone on the newest runtime that offers one", () => {
-    const iphone = (name: string) => ({ identifier: `type.${name}`, name, productFamily: "iPhone" });
-    const spec = newestIphoneSpec([
-      { identifier: "ios-26", platform: "iOS", version: "26.0.1", isAvailable: true, supportedDeviceTypes: [iphone("iPhone 17"), iphone("iPhone 17 Pro")] },
-      { identifier: "ios-27", platform: "iOS", version: "27.0", isAvailable: true, supportedDeviceTypes: [iphone("iPhone 16"), iphone("iPhone 18"), iphone("iPhone 18 Pro")] },
-      { identifier: "ios-27.1", platform: "iOS", version: "27.1", isAvailable: true, supportedDeviceTypes: [iphone("iPhone Duo")] },
-      { identifier: "watch", platform: "watchOS", version: "30.0", isAvailable: true },
+const lanes = {
+  iosSimulators: ["iPhone 17 (simfleet 1)", "iPhone 17 (simfleet 2)"],
+  iosStockSimulators: ["iPhone 17 (simfleet stock 1)"],
+  iosTabletSimulators: ["iPad Air 11 (simfleet stock 1)"],
+  androidAvds: ["Pixel_API_36_Play", "Pixel_API_34_arm64"],
+  androidStockAvds: ["Pixel_API_36_Play_Stock"],
+  androidTabletAvds: ["Pixel_Tablet_API_36_Stock"],
+};
+
+function device(name: string, state = "Shutdown", runtime = "iOS 26 1") {
+  return { id: name.replace(/\W+/g, "-"), name, state, runtime };
+}
+
+const simulators = [
+  device("iPhone 17 (simfleet 2)"),
+  device("iPhone 17 (simfleet 1)"),
+  device("iPhone 17 Pro"),
+  device("iPhone 17 (simfleet stock 1)"),
+  device("iPad Air 11 (simfleet stock 1)"),
+];
+const emulators = [
+  device("Pixel_API_34_arm64"),
+  device("Pixel_API_36_Play"),
+  device("Pixel_API_36_Play_simfleet_1"),
+  device("Pixel_API_36_Play_Stock"),
+  device("Pixel_Tablet_API_36_Stock"),
+];
+const names = (devices: Array<{ name: string }>) => devices.map((candidate) => candidate.name);
+
+describe("lane pools", () => {
+  test("hold only the configured devices, in the configured order", () => {
+    expect(names(lanePoolCandidates(simulators, lanes, "ios", "slim"))).toEqual([
+      "iPhone 17 (simfleet 1)",
+      "iPhone 17 (simfleet 2)",
     ]);
-    expect(spec).toEqual({ name: "iPhone 18", deviceTypeIdentifier: "type.iPhone 18", runtimeIdentifier: "ios-27" });
+    expect(names(lanePoolCandidates(emulators, lanes, "android", "slim"))).toEqual([
+      "Pixel_API_36_Play",
+      "Pixel_API_34_arm64",
+    ]);
+  });
+
+  test("keep stock and tablet devices in their own pools", () => {
+    expect(names(lanePoolCandidates(simulators, lanes, "ios", "stock"))).toEqual([
+      "iPhone 17 (simfleet stock 1)",
+    ]);
+    expect(names(lanePoolCandidates(simulators, lanes, "ios", "tablet"))).toEqual([
+      "iPad Air 11 (simfleet stock 1)",
+    ]);
+    expect(names(lanePoolCandidates(emulators, lanes, "android", "tablet"))).toEqual([
+      "Pixel_Tablet_API_36_Stock",
+    ]);
+  });
+
+  test("tablet lanes are stock lanes", () => {
+    expect(laneKindFor({ tablet: true })).toBe("tablet");
+    expect(laneKindFor({ stock: true })).toBe("stock");
+    expect(laneKindFor({})).toBe("slim");
+    expect(stockPoolMembers(lanes).has("iPad Air 11 (simfleet stock 1)")).toBe(true);
+    expect(stockPoolMembers(lanes).has("Pixel_API_36_Play")).toBe(false);
+  });
+
+  test("a full pool yields no device instead of a new one", () => {
+    const pool = lanePoolCandidates(simulators, lanes, "ios", "slim");
+    const picked = pickLaneDevice(
+      pool,
+      me,
+      () => [other],
+      () => false,
+    );
+    expect(picked).toBeNull();
+  });
+
+  test("without a list, slim lanes discover devices outside the other pools", () => {
+    const { iosSimulators, androidAvds, ...unlisted } = lanes;
+    expect(names(lanePoolCandidates(simulators, unlisted, "ios", "slim"))).toEqual([
+      "iPhone 17 (simfleet 1)",
+      "iPhone 17 (simfleet 2)",
+      "iPhone 17 Pro",
+    ]);
+    expect(names(lanePoolCandidates(emulators, unlisted, "android", "slim"))).toEqual([
+      "Pixel_API_34_arm64",
+      "Pixel_API_36_Play",
+      "Pixel_API_36_Play_simfleet_1",
+    ]);
+  });
+
+  test("stock and tablet lanes need their list", () => {
+    expect(() => lanePoolCandidates(simulators, undefined, "ios", "tablet")).toThrow(
+      "lanes.iosTabletSimulators",
+    );
+    expect(() => lanePoolCandidates(emulators, {}, "android", "stock")).toThrow(
+      "lanes.androidStockAvds",
+    );
+  });
+
+  test("an explicit device must be in the lane's pool", () => {
+    const pool = lanePoolCandidates(simulators, lanes, "ios", "slim");
+    expect(explicitLaneDevice(simulators, pool, lanes, "ios", "slim", "iPhone 17 (simfleet 2)").name).toBe(
+      "iPhone 17 (simfleet 2)",
+    );
+    expect(() => explicitLaneDevice(simulators, pool, lanes, "ios", "slim", "iPhone 17 Pro")).toThrow(
+      "is not in lanes.iosSimulators",
+    );
+    expect(() =>
+      explicitLaneDevice(simulators, pool, lanes, "ios", "slim", "iPad Air 11 (simfleet stock 1)"),
+    ).toThrow("run simfleet lane up ios with --tablet");
   });
 });
 
-describe("lane emulator pools", () => {
-  test("hold their configured AVDs and the fleet's numbered copies of them", () => {
-    const pool = ["Pixel_34"];
-    expect(inAvdPool(pool, "Pixel_34")).toBe(true);
-    expect(inAvdPool(pool, "Pixel_34_simfleet_2")).toBe(true);
-    expect(inAvdPool(pool, "Pixel_34_Stock")).toBe(false);
-    expect(inAvdPool(pool, "Pixel_34_simfleet_x")).toBe(false);
+describe("device access", () => {
+  test("refuses a device another session holds", () => {
+    expect(holdersOtherThan([other], me)).toEqual([other]);
+    expect(holdersOtherThan([other], null)).toEqual([other]);
   });
 
-  test("name a new copy with the first free number", () => {
-    expect(nextCreatedAvdName("Pixel_34", ["Pixel_34", "Pixel_34_simfleet_1", "Pixel_34_simfleet_3"])).toBe(
-      "Pixel_34_simfleet_2",
-    );
+  test("lets the holder drive its own device", () => {
+    expect(holdersOtherThan([me], me)).toEqual([]);
+    expect(holdersOtherThan([], me)).toEqual([]);
+  });
+});
+
+describe("lane stop", () => {
+  test("refuses a caller without an agent session identity", () => {
+    expect(laneStopRefusal("lane-1", me, null, true)).toContain("identity");
+    expect(laneStopRefusal("lane-1", undefined, null, false)).toContain("identity");
+  });
+
+  test("refuses another session while the owner holds its lease", () => {
+    expect(laneStopRefusal("lane-1", other, me, true)).toBe("Lane lane-1 belongs to claude:other");
+    expect(laneStopRefusal("lane-1", other, me, false)).toBeNull();
+    expect(laneStopRefusal("lane-1", me, me, true)).toBeNull();
+  });
+
+  test("lets the dashboard operator stop any lane", () => {
+    expect(laneStopRefusal("lane-1", other, null, true, true)).toBeNull();
+  });
+});
+
+describe("lane app id", () => {
+  test("is the bundle identifier on iOS and the Android package on Android", () => {
+    expect(nativeIdentifierFor("ios", "release")).toBe("com.example.fixture");
+    expect(nativeIdentifierFor("android", "release")).toBe("com.example.fixture.android");
+  });
+});
+
+describe("agent-device state directory", () => {
+  test("is created per lane under the fleet state directory and removed with the lane", () => {
+    const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet-lanes-"));
+    const directory = createAgentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1");
+    expect(directory).toBe(agentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1"));
+    expect(directory.startsWith(stateRoot)).toBe(true);
+    fs.writeFileSync(path.join(directory, "session.json"), "{}");
+    removeAgentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1");
+    expect(fs.existsSync(directory)).toBe(false);
+    expect(fs.existsSync(stateRoot)).toBe(true);
   });
 });

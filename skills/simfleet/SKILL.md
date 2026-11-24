@@ -43,17 +43,22 @@ the HTTP/WebSocket contract.
 
 ## Rules
 
-- **Devices are always slim unless the user or the feature needs stock** (`lane up --stock`). Boot with
+- **Devices are always slim unless the user or the feature needs stock** (`lane up --stock`, or
+  `lane up --tablet` for an iPad / Android tablet, which is always stock). Boot with
   `simfleet sim boot <udid>` / `simfleet emu boot <avd>`; both apply and verify the slim profile. Do not
   boot fleet devices with `xcrun simctl boot`, Xcode, Android Studio, or another tool's boot command.
   The server auto-slims strays (Android live; iOS only in its first minutes, because SimSlim reboots).
   Use `--stock`, `sim restore`, or `emu restore` only on explicit request, and `slim` afterwards.
-- **Get devices and ports from `simfleet lane up`.** Do not boot or pick devices yourself when a lane
-  is all you need.
+- **Get every device from `simfleet lane up`** (`--stock` / `--tablet` when needed). Do not boot, pick,
+  or create devices yourself. The fleet is a fixed pool; it never creates simulators or emulators.
+- **One agent-device state directory per lane.** `lane up` prints `agentDeviceStateDir` and a
+  `export AGENT_DEVICE_STATE_DIR="..."` line on stderr: set that variable on every `agent-device`
+  command that drives the lane's device, and open the app by the printed `appId`.
 - **Claim what you hold.** Every CLI call from a Claude Code or Codex session is attributed to the
   device it touches. Run `simfleet claim <udid-or-avd> "what you are doing"` before a long task and
-  `simfleet release <udid-or-avd>` when done. Claims are exclusive: claiming or starting a lane on a
-  device another live session holds fails with 409. A session idle for 30 minutes loses its lanes and
+  `simfleet release <udid-or-avd>` when done. Claims are exclusive: claiming, starting a lane on, or
+  driving (`sim`/`emu` boot, shutdown, slim, restore, input, `ui`, screenshot) a device another live
+  session holds fails with 409 naming the holder. A session idle for 30 minutes loses its lanes and
   claims; run `lane up` again when you come back.
 - **Lanes own ports.** A debug lane leases its Metro port from the environment's range; release lanes
   embed JS and have no Metro. Never pick ports by hand, hash branch names into ports, or kill an
@@ -71,20 +76,26 @@ the HTTP/WebSocket contract.
 One command gives this session a device and a Metro port nobody else holds:
 
 ```bash
-simfleet lane up ios                    # or: simfleet lane up android  [environment] [deviceId]
+simfleet lane up ios                    # or: simfleet lane up android  [environment] [deviceId] [--stock] [--tablet] [--wait <seconds>]
+export AGENT_DEVICE_STATE_DIR="<agentDeviceStateDir from the output>"
 ```
 
-Run it from inside the worktree. It starts the server if needed, picks a device no other session holds
-(a shut-down one, or one this session already claims; when every one is taken it creates a fresh iPhone,
-or on Android a copy of the pool's first AVD whose first boot is cold), claims it, leases a Metro port, starts Metro, boots the device slim, and prints JSON with
-`laneId`, `deviceId` (`serial` on Android), `port`, and `metroUrl`. Running it again returns the same
-lane. It never takes a device another session holds or one booted outside the fleet.
+Run it from inside the worktree. It starts the server if needed, picks a device from the project's pool
+that no other session holds (a shut-down one, or one this session already claims), claims it, leases a
+Metro port, starts Metro, boots the device, and prints JSON on stdout with `laneId`, `deviceId`
+(`serial` on Android), `port`, `metroUrl`, `appId` (the iOS bundle id or the Android package), and
+`agentDeviceStateDir`. Running it again returns the same lane. It never takes a device another session
+holds or one booted outside the fleet, and it never creates one: when every pool device is taken it
+prints one line on stderr naming the holders and waits for a device to free (30 minutes by default,
+`--wait <seconds>` to change, `--wait 0` to fail at once), then exits non-zero listing the holders.
 
 Add `--stock` when the feature needs what slim disables (remote push, universal links, photos,
-Keychain, contacts, widgets, Siri; on Android camera, TalkBack/TTS, calendar). Stock and slim devices
-are separate pools and a lane never converts one into the other: iOS stock lanes reuse simulators the
-fleet booted stock (or create one), Android stock lanes boot only `lanes.androidStockAvds`. If a
-feature fails only on a slim device, re-check on a `--stock` lane before calling it an app bug.
+Keychain, contacts, widgets, Siri; on Android camera, TalkBack/TTS, calendar), and `--tablet` for an
+iPad or Android tablet (always stock). Slim, stock, and tablet devices are separate pools listed in
+`.sim-fleet/project.json` (`lanes.iosSimulators`, `iosStockSimulators`, `iosTabletSimulators`,
+`androidAvds`, `androidStockAvds`, `androidTabletAvds`); a lane never converts one into another, and an
+explicit `deviceId` must be in the pool for the flags you pass. If a feature fails only on a slim
+device, re-check on a `--stock` lane before calling it an app bug.
 
 Then install the app on that device if it is missing, and launch it against the lane's Metro:
 
@@ -114,8 +125,7 @@ reclaimable caches. Never delete caches to get past it unless the user asks, and
 `native ensure` builds at once on a nearly full disk.
 
 If launch reports Metro not ready, read `simfleet lane log <lane-id>` and fix the actual Metro error
-while keeping the lease. `lane start <abs-worktree> <udid-or-avd>` remains for a device you picked and
-booted yourself.
+while keeping the lease.
 
 ## Drive a device
 
@@ -143,10 +153,10 @@ Android lanes are debug-only; `lane launch` sets up `adb reverse` and opens the 
 
 ## Stop
 
-Release everything as soon as the device is no longer needed:
+Run `simfleet lane down <lane-id>` as soon as the device is no longer needed, so a waiting agent gets it:
 
 ```bash
-simfleet lane down <lane-id>            # your lane: Metro, port, claim, and the device it booted
+simfleet lane down <lane-id>            # your lane: Metro, port, claim, agent-device state dir, and the device it booted
 ```
 
 Always pass the lane id. Subagents share their parent's session, so a bare `lane down` also tears down sibling agents' lanes.

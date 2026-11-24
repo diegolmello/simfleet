@@ -66,9 +66,8 @@ when free. Release lanes embed JS and return `port: null`, `metroPid: null`.
 
 ## Simulator lifecycle and inspection
 
-Create a simulator with `POST /api/v1/simulators` and
-`{ "name": "Fleet iPhone", "deviceTypeIdentifier": "...", "runtimeIdentifier": "..." }`. Use values
-from `simulator-creation-options`; the new device remains shut down until booted through SimSlim.
+Only the dashboard creates simulators (`POST /api/v1/simulators`) and starts lanes on a chosen device
+(`POST /api/v1/lanes`); other callers get 403. Agents get devices from the configured pool with `lane up`.
 
 - `POST /api/v1/simulators/{udid}/boot`
 - `POST /api/v1/simulators/{udid}/slim`

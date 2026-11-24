@@ -14,6 +14,18 @@ All notable changes to this project are documented here. The format follows
 - `lane up` and `native ensure` refuse to start (HTTP 507) when the worktree, temp, DerivedData, or
   fleet-state volume has less than `SIM_FLEET_MIN_FREE_GB` free (default 15 GB), naming the free
   space, the floor, and the largest reclaimable caches in one line.
+- Fixed lane pools: `lanes.iosSimulators`, `iosStockSimulators`, `iosTabletSimulators`, and
+  `androidTabletAvds` join `androidAvds` / `androidStockAvds`. `lane up --tablet` uses the tablet pool,
+  which always boots stock. `lane up` waits for a pool device to free (`--wait <seconds>`, default
+  1800) and prints `appId` and a per-lane `agentDeviceStateDir`.
+
+### Changed
+
+- `lane up` never creates simulators or AVDs; a full pool waits instead.
+- `sim`/`emu` boot, shutdown, slim, restore, tune, input, `ui`, and screenshot refuse (409) a device
+  another session holds; requests without an agent identity may only watch. Stopping a lane needs
+  the caller's agent identity.
+- `lane.bundleId` is the Android package on Android lanes.
 
 ## [0.1.1] - 2026-09-29
 

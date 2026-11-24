@@ -33,10 +33,10 @@ description: Install simfleet, describe your app, and run a worktree on a slim d
   </Step>
   <Step title="Run a lane">
     ```bash
-    simfleet lane start "$PWD" <udid> development debug
+    simfleet lane up ios development
     simfleet lane launch <lane-id>
     ```
-    The lane leases a Metro port from the `development` range, starts Metro in your worktree, waits for it to be healthy, and opens the dev client on that device.
+    The lane takes a free device from the configured pool, leases a Metro port from the `development` range, starts Metro in your worktree, waits for it to be healthy, and opens the dev client on that device.
   </Step>
 </Steps>
 
@@ -46,6 +46,6 @@ Using Claude Code or Codex? Run `simfleet skill install` so your agents know the
 
 ## Next
 
-- Run a second worktree on another device with another `lane start`: no port juggling.
+- Run a second worktree on another device with another `lane up`: no port juggling.
 - Open a device in the dashboard and control it directly.
 - Read [Native builds](/docs/native-builds) before your first native change.

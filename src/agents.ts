@@ -41,6 +41,7 @@ export type DeviceAgent = AgentSession & {
 
 export const AGENT_HEADER = "x-simfleet-agent";
 export const SESSION_HEADER = "x-simfleet-session";
+export const OPERATOR_HEADER = "x-simfleet-operator";
 
 const TOUCH_TTL_MS = 30 * 60 * 1000;
 /** A session idle this long gives up its lanes and claims. */

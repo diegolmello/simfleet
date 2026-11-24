@@ -37,7 +37,8 @@ agents stepping on each other's devices. simfleet turns that into one managed fl
   over MJPEG, Android as hardware H.264 through [scrcpy](https://github.com/Genymobile/scrcpy)'s device
   server with real touch down/move/up (15–80 ms input-to-frame on an M-series Mac).
 - **Lanes, not port juggling.** A lane is one worktree on one device with one leased Metro port from the
-  environment's range. Lanes refuse to steal a device, worktree, or port.
+  environment's range, on a device from a fixed pool the project lists. Lanes refuse to steal a device,
+  worktree, or port, and wait for a pool device to free instead of creating one.
 - **Native builds once.** An Expo `buildCacheProvider` fingerprints native inputs (JS excluded) and
   single-flights misses, so ten agents on JS-only branches share one build, and switching
   staging/production never rebuilds native.
@@ -67,9 +68,9 @@ simfleet serve                    # dashboard + API on http://127.0.0.1:8790 and
 Then, in another terminal (or from an agent), from inside the worktree:
 
 ```bash
-simfleet lane up ios        # free device + leased Metro port for this session (starts the server if needed)
+simfleet lane up ios        # free pool device + leased Metro port for this session (starts the server if needed)
 simfleet lane launch <lane-id>
-simfleet lane down          # Metro, port, claim, and the device the lane booted
+simfleet lane down <lane-id>  # Metro, port, claim, agent-device state dir, and the device the lane booted
 ```
 
 Or step by step:
@@ -77,7 +78,7 @@ Or step by step:
 ```bash
 simfleet sim list                                     # iOS simulators with slim state
 simfleet sim boot <udid>                              # boots slim and verifies it
-simfleet lane start "$PWD" <udid> development debug   # leases a Metro port, starts Metro
+simfleet lane up ios development                       # takes a pool device, leases a Metro port, starts Metro
 simfleet lane launch <lane-id>                        # opens the dev client at that Metro
 ```
 
@@ -85,7 +86,7 @@ Android works the same way with AVD names:
 
 ```bash
 simfleet emu boot Pixel_8_API_35                      # headless, 2 GB guest RAM, slimmed
-simfleet lane start "$PWD" Pixel_8_API_35             # adb reverse + dev-client deep link on launch
+simfleet lane up android                              # adb reverse + dev-client deep link on launch
 ```
 
 ## Using the dashboard
@@ -114,7 +115,8 @@ Run `simfleet help` for everything. The most used commands:
 | `simfleet emu boot\|slim\|restore\|shutdown <avd> [--window] [--cold] [--stock]` | Android lifecycle |
 | `simfleet sim\|emu ui <id> [x y]` | Accessibility / UIAutomator tree, or a hit test |
 | `simfleet sim\|emu tap\|swipe\|type\|key\|button\|open-url <id> …` | Drive a device |
-| `simfleet lane start <worktree> <device> [env] [debug\|release]` | Start a lane with a leased port |
+| `simfleet lane up [ios\|android] [env] [device] [--stock] [--tablet] [--wait <s>]` | Lease a free pool device and Metro port; waits up to 30 min when the pool is full |
+| `simfleet lane down <lane-id>` | Return the lane's Metro, port, claim, state dir, and the device it booted |
 | `simfleet lane launch <lane-id> [--wait] [--timeout <s>]` | Open the app on the lane's Metro; `--wait` blocks until the JS bundle loads |
 | `simfleet lane wait <lane-id> [--timeout <s>]` | Block until the app loaded its JS bundle since the latest launch |
 | `simfleet lane open-url\|log\|stop <lane-id>` | Operate a lane |
@@ -190,9 +192,13 @@ worktrees to their main checkout (override with `SIM_FLEET_PROJECT_ROOT`).
   },
   // Everything below is optional.
   "framework": "expo",                                          // or "react-native" for bare RN (no dev client)
-  "lanes": {                                                    // AVDs `lane up android [--stock]` may boot
+  "lanes": {                                                    // fixed device pools for `lane up`, in preference order
+    "iosSimulators": ["iPhone 17 (simfleet 1)", "iPhone 17 (simfleet 2)"],
+    "iosStockSimulators": ["iPhone 17 (simfleet stock 1)"],     // `--stock`
+    "iosTabletSimulators": ["iPad Air 11 (simfleet stock 1)"],  // `--tablet`, always stock
     "androidAvds": ["Pixel_8_API_35"],
-    "androidStockAvds": ["Pixel_8_API_35_Stock"]
+    "androidStockAvds": ["Pixel_8_API_35_Stock"],
+    "androidTabletAvds": ["Pixel_Tablet_API_35_Stock"]
   },
   "nativeAuth": { "provider": "your-auth-provider", "allowedAppIdentifiers": ["com.example.app.dev", "com.example.app"] },
   "simslimProfile": ".simslim/profile.json",

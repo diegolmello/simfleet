@@ -69,6 +69,20 @@ simfleet runs against the nearest directory containing `.sim-fleet/project.json`
 <ParamField body="worktrees" type="object">
   `baseRef`, `overlayFiles`, `removedFiles`, `sharedPaths`, and `skills`. See [Worktrees](/docs/worktrees).
 </ParamField>
+<ParamField body="lanes" type="object">
+  Fixed device pools for `simfleet lane up`, each a list of names in preference order: `iosSimulators`, `iosStockSimulators`, and `iosTabletSimulators` (simulator names), `androidAvds`, `androidStockAvds`, and `androidTabletAvds` (AVD names). Plain lanes use the slim pool, `--stock` the stock pool, and `--tablet` the tablet pool, which always boots stock. The fleet never creates devices: when every pool device is taken, `lane up` waits for one to free. Without a slim list, slim lanes use every iPhone simulator (newest runtime first) or every AVD that no other list names; stock and tablet lanes need their list. Devices in a stock or tablet list are never auto-slimmed.
+
+```json
+"lanes": {
+  "iosSimulators": ["iPhone 17 (simfleet 1)", "iPhone 17 (simfleet 2)"],
+  "iosStockSimulators": ["iPhone 17 (simfleet stock 1)"],
+  "iosTabletSimulators": ["iPad Air 11 (simfleet stock 1)"],
+  "androidAvds": ["Pixel_API_36_Play"],
+  "androidStockAvds": ["Pixel_API_36_Play_Stock"],
+  "androidTabletAvds": ["Pixel_Tablet_API_36_Stock"]
+}
+```
+</ParamField>
 <ParamField body="android" type="object">
   `activity` (launcher activity override) and `avdslimArgs` (extra avdslim flags, for example `["--keep=com.google.android.apps.maps", "--ram=3072"]`).
 </ParamField>

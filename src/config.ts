@@ -75,10 +75,12 @@ export type ProjectConfigFile = {
     legacyHomePrefixes?: string[];
   };
   lanes?: {
-    /** AVDs `lane up android` may boot; defaults to every installed AVD. */
+    iosSimulators?: string[];
+    iosStockSimulators?: string[];
+    iosTabletSimulators?: string[];
     androidAvds?: string[];
-    /** Stock AVDs `lane up android --stock` may boot; never slimmed. */
     androidStockAvds?: string[];
+    androidTabletAvds?: string[];
   };
   android?: {
     /** Launcher activity; defaults to the package's resolved launcher. */
