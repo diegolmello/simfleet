@@ -51,9 +51,13 @@ the HTTP/WebSocket contract.
   Use `--stock`, `sim restore`, or `emu restore` only on explicit request, and `slim` afterwards.
 - **Get every device from `simfleet lane up`** (`--stock` / `--tablet` when needed). Do not boot, pick,
   or create devices yourself. The fleet is a fixed pool; it never creates simulators or emulators.
-- **One agent-device state directory per lane.** `lane up` prints `agentDeviceStateDir` and a
-  `export AGENT_DEVICE_STATE_DIR="..."` line on stderr: set that variable on every `agent-device`
-  command that drives the lane's device, and open the app by the printed `appId`.
+- **Pin agent-device to the lane.** `lane up` prints `agentDeviceEnv` in its JSON and the same values
+  as `export` lines on stderr: `AGENT_DEVICE_STATE_DIR`, `AGENT_DEVICE_PLATFORM`, and
+  `AGENT_DEVICE_UDID` (iOS) or `AGENT_DEVICE_SERIAL` (Android). Set all of them on every
+  `agent-device` command that drives the lane's device, and open the app by the printed `appId`. The
+  state directory alone does not pick a device ("AMBIGUOUS_MATCH: 5 devices match"); the UDID/serial
+  variables do, exactly like `--udid`/`--serial`. Never pass an emulator serial to `--device`, which
+  takes a device name ("DEVICE_NOT_FOUND ... Did you mean --serial").
 - **Claim what you hold.** Every CLI call from a Claude Code or Codex session is attributed to the
   device it touches. Run `simfleet claim <udid-or-avd> "what you are doing"` before a long task and
   `simfleet release <udid-or-avd>` when done. Claims are exclusive: claiming, starting a lane on, or
@@ -76,9 +80,12 @@ the HTTP/WebSocket contract.
 One command gives this session a device and a Metro port nobody else holds:
 
 ```bash
-simfleet lane up ios                    # or: simfleet lane up android  [environment] [deviceId] [--stock] [--tablet] [--wait <seconds>]
-export AGENT_DEVICE_STATE_DIR="<agentDeviceStateDir from the output>"
+simfleet lane up ios                    # or: simfleet lane up android  [environment] [--device <udid|avd>] [--stock] [--tablet] [--wait <seconds>]
+export AGENT_DEVICE_STATE_DIR="..." AGENT_DEVICE_PLATFORM="..." AGENT_DEVICE_UDID="..."   # the export lines it prints (AGENT_DEVICE_SERIAL on Android)
 ```
+
+Pass a specific pool device with `--device <udid|avd>` (for example `simfleet lane up ios --device
+9215283A-...`); do not pad positionals with `""` to reach it.
 
 Run it from inside the worktree. It starts the server if needed, picks a device from the project's pool
 that no other session holds (a shut-down one, or one this session already claims), claims it, leases a
@@ -96,6 +103,25 @@ iPad or Android tablet (always stock). Slim, stock, and tablet devices are separ
 `androidAvds`, `androidStockAvds`, `androidTabletAvds`); a lane never converts one into another, and an
 explicit `deviceId` must be in the pool for the flags you pass. If a feature fails only on a slim
 device, re-check on a `--stock` lane before calling it an app bug.
+
+Fleet devices keep whatever the previous session left, so before handing a device out `lane up`
+checks it and repairs what it can, and reports both in `health` (`repaired`, `causes`, `skipped`):
+
+- Android: no lock-screen PIN/pattern, lock screen disabled and keyguard dismissed, the global
+  force-RTL debug flag off, font scale 1.0, locale en-US, a working network (Wi-Fi toggled once if
+  not), and the app's data cleared with `pm clear <appId>` when it is installed.
+- iOS: language en-US, region en_US, no forced RTL writing direction, default content size (`large`),
+  and the app uninstalled with its App Group containers emptied, so `native ensure` installs it fresh.
+  Simulators share the host network, so there is no network check.
+
+Every new lane therefore starts signed out with default settings: sign in again after `lane up`
+(`lane switch` below keeps the device and does not reset it). A device it cannot repair (a PIN whose
+value is unknown, no network after one retry, a locale it cannot set) is marked unhealthy with its
+causes and the lane takes the next pool device; `lane up` prints `Skipped <device> is unhealthy:
+<causes>` on stderr, and `status`, `sim list` and `emu list` show the device's `unhealthy` causes.
+Lanes skip that device until a human fixes it and runs `simfleet lane up <platform> --device <id>`,
+which checks it again and clears the mark when it passes. Report an unhealthy device to the user with
+its causes; do not try to work around it.
 
 Then install the app on that device if it is missing, and launch it against the lane's Metro:
 
@@ -126,6 +152,25 @@ reclaimable caches. Never delete caches to get past it unless the user asks, and
 
 If launch reports Metro not ready, read `simfleet lane log <lane-id>` and fix the actual Metro error
 while keeping the lease.
+
+### Compare two worktrees (A/B) on one lane
+
+A lane can move between worktrees without giving up its device, claim, lane id, agent-device state,
+or Metro port. `lane switch` stops the lane's Metro, starts Metro from the other worktree on the same
+port, and prints the two commands that follow; the app's data and the signed-in user stay.
+
+```bash
+cd /abs/branch-worktree && simfleet lane up android        # once; note laneId and serial
+simfleet native ensure /abs/branch-worktree <serial> debug && simfleet lane launch <lane-id> --wait
+# ...capture side A...
+simfleet lane switch <lane-id> /abs/develop-worktree     # prints the next two commands
+simfleet native ensure /abs/develop-worktree <serial> debug && simfleet lane launch <lane-id> --wait
+# ...capture side B; switch back to /abs/branch-worktree the same way...
+```
+
+`native ensure` reuses the cached build for each side and installs only when the two sides' native
+fingerprints differ; an install keeps the app's data unless an Android build is signed differently,
+and when only JS differs it is a no-op. Sign in once per lane, not once per side. Run `lane down <lane-id>` at the end, not between sides.
 
 ## Drive a device
 

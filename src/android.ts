@@ -261,6 +261,13 @@ async function installedApkPath(
   return result.exitCode === 0 && basePath ? basePath.slice("package:".length) : null;
 }
 
+export async function adbShellFor(
+  serial: string,
+): Promise<(args: string[]) => ReturnType<typeof run>> {
+  const { adbPath } = await toolchainOrThrow();
+  return (args) => adb(adbPath, ["-s", serial, "shell", ...args], 30_000);
+}
+
 export async function androidPackageInstalled(serial: string, packageName: string): Promise<boolean> {
   const { adbPath } = await toolchainOrThrow();
   return (await installedApkPath(adbPath, serial, packageName)) !== null;

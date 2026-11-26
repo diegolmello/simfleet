@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { UsageError, parseLaneSwitchArgs, parseLaneUpArgs } from "./cli-args";
 import { acquireWhenFree, type LaneAcquireAttempt } from "./lane-wait";
 
 const baseUrl = process.env.SIM_FLEET_URL || "http://127.0.0.1:8790";
@@ -74,11 +75,17 @@ function usage(): never {
   simfleet sim rotate <udid> <orientation>
   simfleet sim open-url <udid> <url>
   simfleet sim shake <udid>
-  simfleet lane up [ios|android] [environment] [deviceId] [--stock] [--tablet] [--wait <seconds>]
+  simfleet lane up [ios|android] [environment] [--device <id>] [--stock] [--tablet] [--wait <seconds>]
                                       lease a free pool device + Metro port for this worktree and session;
+                                      checks the device and repairs what the last session left (lock screen,
+                                      RTL, font scale, locale, network, app data); skips a device it cannot
+                                      repair and reports why; --device picks one pool device (udid or AVD);
                                       --stock uses an unslimmed device (push, photos, TalkBack, ...);
                                       --tablet uses the (stock) tablet pool; when the pool is full it waits
                                       for a device to free (default ${DEFAULT_LANE_WAIT_SECONDS}s)
+  simfleet lane switch <laneId> <worktreePath>
+                                      keep the lane's device, claim and port; serve another worktree's Metro
+                                      on it (then native ensure + lane launch, as printed)
   simfleet lane down [laneId]         stop this session's lanes (Metro, claim, device it booted)
   simfleet lane list
   simfleet lane launch <laneId> [--wait] [--timeout <seconds>]
@@ -210,15 +217,10 @@ const DEFAULT_LANE_WAIT_SECONDS = 1800;
 const LANE_RETRY_INTERVAL_MS = 10_000;
 
 async function laneUp(rest: string[]): Promise<unknown> {
-  const stock = rest.includes("--stock");
-  const tablet = rest.includes("--tablet");
+  const { platform, environment, deviceId, stock, tablet, waitSeconds: requestedWait } =
+    parseLaneUpArgs(rest);
   const kind = tablet ? "tablet" : stock ? "stock" : "slim";
-  const waitSeconds = number(optionValue(rest, "--wait"), DEFAULT_LANE_WAIT_SECONDS);
-  const positional = rest.filter(
-    (argument, index) => !argument.startsWith("--") && rest[index - 1] !== "--wait",
-  );
-  const [platform = "ios", environment = "development", deviceId] = positional;
-  if (platform !== "ios" && platform !== "android") usage();
+  const waitSeconds = requestedWait ?? DEFAULT_LANE_WAIT_SECONDS;
   if (!callerIdentity()) {
     throw new Error("Could not detect the calling agent session; set SIMFLEET_AGENT and SIMFLEET_SESSION_ID");
   }
@@ -241,9 +243,10 @@ async function laneUp(rest: string[]): Promise<unknown> {
       console.error(
         `Every ${kind} ${platform} lane device is taken (${poolHolders.join("; ")}); waiting up to ${waitSeconds}s for one to free`,
       ),
-  })) as { agentDeviceStateDir?: string };
-  if (acquired.agentDeviceStateDir) {
-    console.error(`export AGENT_DEVICE_STATE_DIR="${acquired.agentDeviceStateDir}"`);
+  })) as { agentDeviceEnv?: Record<string, string>; skippedUnhealthy?: string[] };
+  for (const skipped of acquired.skippedUnhealthy || []) console.error(`Skipped ${skipped}`);
+  for (const [name, value] of Object.entries(acquired.agentDeviceEnv || {})) {
+    console.error(`export ${name}="${value}"`);
   }
   return acquired;
 }
@@ -427,6 +430,14 @@ async function main(): Promise<unknown> {
   if (domain === "lane") {
     if (command === "list") return request("/api/v1/lanes");
     if (command === "up") return laneUp(rest);
+    if (command === "switch") {
+      const { laneId, worktreePath } = parseLaneSwitchArgs(rest, process.cwd());
+      const switched = (await post(`/api/v1/lanes/${encodeURIComponent(laneId)}/switch`, {
+        worktreePath,
+      })) as { next?: string[] };
+      for (const next of switched.next || []) console.error(next);
+      return switched;
+    }
     if (command === "down") {
       const identity = callerIdentity();
       const { lanes } = (await request("/api/v1/lanes")) as {
@@ -560,6 +571,7 @@ export async function runCli(): Promise<void> {
     console.log(typeof result === "string" ? result : JSON.stringify(result, null, 2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
+    if (error instanceof UsageError) usage();
     process.exit(1);
   }
 }

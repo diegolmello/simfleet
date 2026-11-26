@@ -63,6 +63,16 @@ when free. Release lanes embed JS and return `port: null`, `metroPid: null`.
 - `POST /api/v1/lanes/{laneId}/open-url` with `{ "url": "buy" }` chooses the lane build mode's scheme;
   a fully-qualified URL is passed through unchanged.
 - `POST /api/v1/lanes/{laneId}/stop` releases the lane and stops only a Metro process group owned by it.
+- `POST /api/v1/lanes/{laneId}/switch` with `{ "worktreePath": "/absolute/other/worktree" }` keeps the
+  debug lane's id, device, claim, and port, restarts its Metro from that worktree, and returns the lane
+  plus `next`: the `native ensure` and `lane launch` commands to run. 409 when another session owns the
+  lane, the lane is a release lane, or that worktree already has a lane on the platform.
+- `POST /api/v1/lanes/acquire` (what `lane up` calls) checks a newly picked device before handing it
+  out: the job result carries `health` (`healthy`, `causes`, `repaired`, `skipped`) and, when it moved
+  past devices it could not repair, `skippedUnhealthy`. Those devices carry `unhealthy` (`causes`,
+  `since`) in `GET /api/v1/status` until a check on them passes; an explicit `deviceId` re-checks an
+  unhealthy device and fails with 409 naming its causes. The result also carries `agentDeviceEnv`,
+  the environment that pins agent-device to the lane's device.
 
 ## Simulator lifecycle and inspection
 

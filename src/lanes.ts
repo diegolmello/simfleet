@@ -106,14 +106,18 @@ export function explicitLaneDevice(
  * A lane takes a device only when no other session can be using it: a booted
  * device this session already claims, or a shut-down device nobody claims.
  * A booted device nobody claims may be driven outside the fleet, so it is never taken.
+ * A device that failed its health check waits for a human, so it is skipped too.
  */
 export function pickLaneDevice(
   candidates: LaneDeviceCandidate[],
   caller: AgentIdentity,
   holdersOf: (deviceId: string) => AgentIdentity[],
   inLane: (deviceId: string) => boolean,
+  unhealthy: (deviceId: string) => boolean = () => false,
 ): LaneDeviceCandidate | null {
-  const available = candidates.filter((candidate) => !inLane(candidate.id));
+  const available = candidates.filter(
+    (candidate) => !inLane(candidate.id) && !unhealthy(candidate.id),
+  );
   const claimedByCaller = available.find((candidate) => {
     const holders = holdersOf(candidate.id);
     return (
@@ -148,6 +152,22 @@ export function laneStopRefusal(
     return `Lane ${laneId} belongs to ${owner.agent}:${owner.sessionId}`;
   }
   return null;
+}
+
+/**
+ * agent-device reads a default for each device flag from AGENT_DEVICE_<FLAG>,
+ * so these pin every command to the lane's device. Its state directory holds
+ * sessions only, never a device selection.
+ */
+export function agentDeviceEnvironment(
+  stateDirectory: string,
+  platform: DevicePlatform,
+  deviceId: string,
+  serial: string | null,
+): Record<string, string> {
+  const device: Record<string, string> =
+    platform === "ios" ? { AGENT_DEVICE_UDID: deviceId } : serial ? { AGENT_DEVICE_SERIAL: serial } : {};
+  return { AGENT_DEVICE_STATE_DIR: stateDirectory, AGENT_DEVICE_PLATFORM: platform, ...device };
 }
 
 export function agentDeviceStateDirectory(stateRoot: string, laneId: string): string {

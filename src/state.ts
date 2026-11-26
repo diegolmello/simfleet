@@ -52,12 +52,21 @@ export type SlimOptOut = { deviceId: string; platform: DevicePlatform; since: st
 /** A device the fleet booted; once nobody attends it, the fleet shuts it down. */
 export type FleetBoot = { deviceId: string; platform: DevicePlatform; bootedAt: string };
 
+/** A device `lane up` found broken in a way it could not repair; lanes skip it until a check passes. */
+export type UnhealthyDevice = {
+  deviceId: string;
+  platform: DevicePlatform;
+  causes: string[];
+  since: string;
+};
+
 type FleetState = {
   version: 1;
   sessions: FleetSession[];
   attachments?: DeviceAttachment[];
   slimOptOuts?: SlimOptOut[];
   fleetBoots?: FleetBoot[];
+  unhealthyDevices?: UnhealthyDevice[];
 };
 
 const statePath = path.join(FLEET_CONFIG.stateDirectory, "state.json");
@@ -100,6 +109,23 @@ export function setFleetBooted(deviceId: string, platform: DevicePlatform, boote
 
 export function fleetBoots(): FleetBoot[] {
   return loadState().fleetBoots || [];
+}
+
+export function recordDeviceHealth(
+  deviceId: string,
+  platform: DevicePlatform,
+  causes: string[],
+): void {
+  updateState((state) => {
+    const others = (state.unhealthyDevices || []).filter((entry) => entry.deviceId !== deviceId);
+    state.unhealthyDevices = causes.length
+      ? [...others, { deviceId, platform, causes, since: new Date().toISOString() }]
+      : others;
+  });
+}
+
+export function unhealthyDevices(): UnhealthyDevice[] {
+  return loadState().unhealthyDevices || [];
 }
 
 export function saveState(state: FleetState): void {

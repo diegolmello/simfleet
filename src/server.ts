@@ -19,9 +19,11 @@ import {
   saveState,
   sessionPlatform,
   fleetBoots,
+  recordDeviceHealth,
   setFleetBooted,
   setSlimOptOut,
   slimOptOuts,
+  unhealthyDevices,
   updateState,
   type AgentIdentity,
   type DevicePlatform,
@@ -29,6 +31,7 @@ import {
 } from "./state";
 import {
   ANDROID_BUTTONS,
+  adbShellFor,
   configureAndLaunchAndroid,
   describeEmulatorUi,
   emulatorAction,
@@ -70,6 +73,7 @@ import {
 } from "./agents";
 import {
   LanePoolFullError,
+  agentDeviceEnvironment,
   createAgentDeviceStateDirectory,
   explicitLaneDevice,
   holdersOtherThan,
@@ -84,6 +88,11 @@ import {
 } from "./lanes";
 import { bundleStatus, launchMarker } from "./bundle";
 import { assertDiskFloor } from "./disk";
+import {
+  checkAndroidHealth,
+  checkIosHealth,
+  type DeviceHealthReport,
+} from "./device-health";
 import {
   createRebundledRelease,
   ensureNativeShell,
@@ -109,6 +118,7 @@ import {
   isPortAvailable,
   isProcessRunning,
   metroHealthy,
+  run,
   screenshot,
   sendSimulatorInput,
   simulatorAction,
@@ -341,6 +351,9 @@ async function statusPayload() {
       : null,
   }));
   const state = loadState();
+  const unhealthyById = new Map(
+    (state.unhealthyDevices || []).map((entry) => [entry.deviceId, entry]),
+  );
   const agentSessions = getAgentSessions();
   const deviceAgents = attributeAgents(
     [
@@ -379,6 +392,7 @@ async function statusPayload() {
       ...simulator,
       platform: "ios" as const,
       agents: deviceAgents.get(simulator.udid) || [],
+      unhealthy: unhealthyById.get(simulator.udid) || null,
     })),
     simSlim,
     simulatorViewer,
@@ -391,6 +405,7 @@ async function statusPayload() {
           }
         : null,
       agents: deviceAgents.get(emulator.avd) || [],
+      unhealthy: unhealthyById.get(emulator.avd) || null,
     })),
     android: androidToolchain,
     autoSlim: {
@@ -814,6 +829,97 @@ async function stopSession(
   return json({ stopped: id, ...(await stopLane(session)) });
 }
 
+const METRO_PORT_RELEASE_MS = 15_000;
+
+async function waitForPortRelease(port: number): Promise<boolean> {
+  const deadline = Date.now() + METRO_PORT_RELEASE_MS;
+  while (!(await isPortAvailable(port))) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return true;
+}
+
+/**
+ * Points a lane at another worktree without giving anything up: the device,
+ * the claim, the lane id, its agent-device state, and the Metro port stay;
+ * only Metro restarts from the other worktree. Installing that worktree's
+ * native build is left to `native ensure`, which is a no-op when it matches.
+ */
+async function switchLane(
+  id: string,
+  worktreePath: string,
+  caller: AgentIdentity | null,
+  fromDashboard: boolean,
+): Promise<{ lane: FleetSession } & Record<string, unknown>> {
+  const switched = await serializeSessionMutation(async () => {
+    const session = loadState().sessions.find((candidate) => candidate.id === id);
+    if (!session) throw new HttpError("Unknown fleet lane", 404);
+    const refusal = laneStopRefusal(
+      id,
+      session.owner,
+      caller,
+      session.owner ? agentHoldsLease(session.owner) : false,
+      fromDashboard,
+    );
+    if (refusal) throw new HttpError(refusal, caller ? 409 : 400);
+    if (session.mode !== "debug" || session.port === null) {
+      throw new HttpError("Only debug lanes serve Metro; release lanes embed their JS bundle", 409);
+    }
+    const worktree = (await getWorktrees(repoRoot)).find(
+      (candidate) => candidate.path === worktreePath,
+    );
+    if (!worktree) throw new HttpError(`Unknown worktree path ${worktreePath}`, 400);
+    if (worktree.path === session.worktreePath && sessionIsActive(session)) return session;
+    const platform = sessionPlatform(session);
+    const occupied = activeLanes().find(
+      (lane) =>
+        lane.id !== session.id &&
+        lane.worktreePath === worktree.path &&
+        sessionPlatform(lane) === platform,
+    );
+    if (occupied) {
+      throw new HttpError(`${worktree.path} already has ${platform} lane ${occupied.id}`, 409);
+    }
+    await stopManagedMetro(session);
+    if (!(await waitForPortRelease(session.port))) {
+      throw new HttpError(`Metro port ${session.port} did not free after stopping Metro`, 409);
+    }
+    const moved: FleetSession = {
+      ...session,
+      branch: worktree.branch,
+      worktreePath: worktree.path,
+      metroPid: null,
+    };
+    fs.appendFileSync(session.logPath, `\n[simfleet] lane switch to ${worktree.path}\n`);
+    moved.metroPid = startMetro({ ...moved, port: session.port });
+    updateState((state) => {
+      state.sessions = state.sessions.map((candidate) => (candidate.id === id ? moved : candidate));
+    });
+    invalidateStatus();
+    return moved;
+  });
+  if (!(await waitForMetro(switched, 120_000))) {
+    throw new Error(`Metro did not become ready on port ${switched.port}; see ${switched.logPath}`);
+  }
+  const platform = sessionPlatform(switched);
+  const nativeTarget =
+    platform === "android"
+      ? (await serialForAvd(switched.simulatorUdid)) || switched.simulatorUdid
+      : switched.simulatorUdid;
+  return {
+    lane: switched,
+    laneId: switched.id,
+    worktreePath: switched.worktreePath,
+    branch: switched.branch,
+    port: switched.port,
+    next: [
+      `simfleet native ensure ${switched.worktreePath} ${nativeTarget} debug`,
+      `simfleet lane launch ${switched.id} --wait`,
+    ],
+  };
+}
+
 type LaneAcquireJob = {
   id: string;
   status: "running" | "complete" | "failed";
@@ -853,6 +959,8 @@ function deviceUnavailableReason(deviceId: string, lanes: FleetSession[]): strin
   if (holders.size) return `held by ${[...holders].join(", ")}`;
   const operation = emulatorOperations.get(deviceId) || simulatorOperations.get(deviceId);
   if (operation) return `running ${operation.action}`;
+  const unhealthy = unhealthyDevices().find((entry) => entry.deviceId === deviceId);
+  if (unhealthy) return `unhealthy: ${unhealthy.causes.join("; ")}`;
   return "booted outside the fleet";
 }
 
@@ -867,11 +975,13 @@ type AcquireInput = {
 
 /**
  * Picks a device and leases a port in one serialized step, so concurrent
- * agents never race for either. The device boots outside the lock while
- * Metro starts; the owner's claim keeps other lanes off it meanwhile.
+ * agents never race for either. The owner's claim keeps other lanes off the
+ * device while it boots outside the lock.
  */
-async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>> {
-  const reserved = await serializeSessionMutation(async () => {
+function reserveLane(
+  input: AcquireInput,
+): Promise<{ session: FleetSession; needsBoot: boolean; reused: boolean }> {
+  return serializeSessionMutation(async () => {
     const existing = activeLanes().find(
       (lane) =>
         lane.worktreePath === input.worktreePath &&
@@ -913,11 +1023,13 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
         409,
       );
     }
+    const unhealthy = new Set(unhealthyDevices().map((entry) => entry.deviceId));
     const device = pickLaneDevice(
       candidates,
       input.owner,
       (deviceId) => deviceHolders(deviceId, lanes),
       (deviceId) => lanes.some((lane) => lane.simulatorUdid === deviceId),
+      (deviceId) => !input.deviceId && unhealthy.has(deviceId),
     );
     if (!device) {
       throw new LanePoolFullError(
@@ -941,33 +1053,105 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
     });
     return { session, needsBoot, reused: false };
   });
+}
+
+async function checkLaneDeviceHealth(session: FleetSession): Promise<DeviceHealthReport> {
+  if (sessionPlatform(session) === "ios") {
+    const xcrun = (args: string[]) => run("xcrun", args, { timeoutMs: 60_000 });
+    return checkIosHealth(xcrun, session.simulatorUdid, session.bundleId);
+  }
+  const serial = await serialForAvd(session.simulatorUdid);
+  if (!serial) throw new Error(`Emulator ${session.simulatorUdid} has no adb serial`);
+  return checkAndroidHealth(await adbShellFor(serial), session.simulatorUdid, session.bundleId);
+}
+
+function failedHealthCheck(session: FleetSession, error: unknown): DeviceHealthReport {
+  return {
+    deviceId: session.simulatorUdid,
+    platform: sessionPlatform(session),
+    healthy: false,
+    causes: [`health check failed: ${error instanceof Error ? error.message : String(error)}`],
+    repaired: [],
+    skipped: [],
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Fleet devices keep whatever the previous session left, so a new lane checks
+ * its device and repairs what it can before handing it out. A device it cannot
+ * repair is marked unhealthy with its causes and the lane moves to the next one;
+ * an explicit deviceId fails instead, and a passing check clears the mark.
+ */
+async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>> {
+  const skippedUnhealthy: string[] = [];
+  for (;;) {
+    const reserved = await reserveLane(input);
+    const { session } = reserved;
+    const stock = Boolean(session.stock);
+    if (reserved.needsBoot) {
+      try {
+        if (input.platform === "android") {
+          await runEmulatorAction("boot", session.simulatorUdid, { headless: true, stock });
+        } else {
+          await runSimulatorAction(stock ? "boot-stock" : "boot", session.simulatorUdid);
+        }
+      } catch (error) {
+        await stopLane(session).catch(() => undefined);
+        throw error;
+      }
+    }
+    let health: DeviceHealthReport | null = null;
+    if (!reserved.reused) {
+      health = await checkLaneDeviceHealth(session).catch((error) =>
+        failedHealthCheck(session, error),
+      );
+      recordDeviceHealth(session.simulatorUdid, input.platform, health.causes);
+      invalidateStatus();
+      if (!health.healthy) {
+        await stopLane(session).catch(() => undefined);
+        const unhealthy = `${session.simulatorUdid} is unhealthy: ${health.causes.join("; ")}`;
+        if (input.deviceId) throw new HttpError(`Device ${unhealthy}`, 409);
+        console.warn("[sim-fleet] skipping lane device;", unhealthy);
+        skippedUnhealthy.push(unhealthy);
+        continue;
+      }
+    }
+    return finishLane(input, reserved, health, skippedUnhealthy);
+  }
+}
+
+async function finishLane(
+  input: AcquireInput,
+  reserved: { session: FleetSession; reused: boolean },
+  health: DeviceHealthReport | null,
+  skippedUnhealthy: string[],
+): Promise<Record<string, unknown>> {
   const { session } = reserved;
   const stock = Boolean(session.stock);
-  if (reserved.needsBoot) {
-    try {
-      if (input.platform === "android") {
-        await runEmulatorAction("boot", session.simulatorUdid, { headless: true, stock });
-      } else {
-        await runSimulatorAction(stock ? "boot-stock" : "boot", session.simulatorUdid);
-      }
-    } catch (error) {
-      await stopLane(session).catch(() => undefined);
-      throw error;
-    }
-  }
   const metroReady = await waitForMetro(session, 120_000);
   if (!metroReady) {
     await stopLane(session).catch(() => undefined);
     throw new Error(`Metro did not become ready on port ${session.port}; see ${session.logPath}`);
   }
+  const serial = input.platform === "android" ? await serialForAvd(session.simulatorUdid) : null;
+  const agentDeviceStateDir = createAgentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
   return {
     lane: session,
     laneId: session.id,
     platform: input.platform,
     appId: session.bundleId,
-    agentDeviceStateDir: createAgentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id),
+    agentDeviceStateDir,
+    agentDeviceEnv: agentDeviceEnvironment(
+      agentDeviceStateDir,
+      input.platform,
+      session.simulatorUdid,
+      serial,
+    ),
     deviceId: session.simulatorUdid,
-    ...(input.platform === "android" ? { serial: await serialForAvd(session.simulatorUdid) } : {}),
+    ...(input.platform === "android" ? { serial } : {}),
+    ...(health ? { health } : {}),
+    ...(skippedUnhealthy.length ? { skippedUnhealthy } : {}),
     port: session.port,
     metroUrl: `http://${FLEET_CONFIG.host}:${session.port}`,
     reused: reserved.reused,
@@ -1473,6 +1657,7 @@ function capabilitiesPayload() {
       nativeBuildJob: "/api/v1/native-builds/jobs/{jobId}",
       laneLaunchJob: "/api/v1/lanes/launch-jobs/{jobId}",
       laneBundle: "/api/v1/lanes/{laneId}/bundle",
+      laneSwitch: "/api/v1/lanes/{laneId}/switch",
       simulatorActionJob: "/api/v1/simulators/jobs/{jobId}",
       stream: "/api/v1/simulators/{udid}/stream?format=mjpeg&version=v2",
       emulators: "/api/v1/emulators/{avd}",
@@ -1968,6 +2153,20 @@ const server = Bun.serve<ControlSocketData>({
           environment: session.environment,
           mode: session.mode,
         });
+      }
+      const switchMatch = url.pathname.match(/^\/api\/v1\/lanes\/([^/]+)\/switch$/);
+      if (request.method === "POST" && switchMatch) {
+        const input = await body(request);
+        if (typeof input.worktreePath !== "string") return errorResponse("worktreePath is required");
+        const laneId = decodeURIComponent(switchMatch[1]);
+        const switched = await switchLane(
+          laneId,
+          input.worktreePath,
+          requestIdentity(request),
+          requestFromDashboard(request),
+        );
+        recordTouch(request, switched.lane.simulatorUdid, sessionPlatform(switched.lane));
+        return json(switched);
       }
       const bundleMatch = url.pathname.match(/^\/api\/v1\/lanes\/([^/]+)\/bundle$/);
       if (request.method === "GET" && bundleMatch) {

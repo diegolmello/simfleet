@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  agentDeviceEnvironment,
   agentDeviceStateDirectory,
   createAgentDeviceStateDirectory,
   explicitLaneDevice,
@@ -24,12 +25,14 @@ function pick(
   devices: Array<{ id: string; state: string }>,
   holders: Record<string, Array<typeof me>> = {},
   lanes: string[] = [],
+  unhealthy: string[] = [],
 ) {
   return pickLaneDevice(
     devices.map((device) => ({ ...device, name: device.id })),
     me,
     (deviceId) => holders[deviceId] || [],
     (deviceId) => lanes.includes(deviceId),
+    (deviceId) => unhealthy.includes(deviceId),
   )?.id;
 }
 
@@ -58,6 +61,11 @@ describe("lane device selection", () => {
 
   test("skips devices already in a lane", () => {
     expect(pick([{ id: "a", state: "Booted" }], { a: [me] }, ["a"])).toBeUndefined();
+  });
+
+  test("skips devices that failed their health check", () => {
+    expect(pick([{ id: "a", state: "Shutdown" }, { id: "b", state: "Shutdown" }], {}, [], ["a"])).toBe("b");
+    expect(pick([{ id: "a", state: "Booted" }], { a: [me] }, [], ["a"])).toBeUndefined();
   });
 
   test("offers iPhones only, newest runtime first", () => {
@@ -213,6 +221,26 @@ describe("lane app id", () => {
   test("is the bundle identifier on iOS and the Android package on Android", () => {
     expect(nativeIdentifierFor("ios", "release")).toBe("com.example.fixture");
     expect(nativeIdentifierFor("android", "release")).toBe("com.example.fixture.android");
+  });
+});
+
+describe("agent-device environment", () => {
+  test("pins agent-device to the lane's simulator by UDID", () => {
+    expect(agentDeviceEnvironment("/state/lane-1", "ios", "UDID-1", null)).toEqual({
+      AGENT_DEVICE_STATE_DIR: "/state/lane-1",
+      AGENT_DEVICE_PLATFORM: "ios",
+      AGENT_DEVICE_UDID: "UDID-1",
+    });
+  });
+
+  test("pins agent-device to the lane's emulator by serial, never by AVD name", () => {
+    expect(agentDeviceEnvironment("/state/lane-2", "android", "Pixel_API_36_Play", "emulator-5554")).toEqual(
+      {
+        AGENT_DEVICE_STATE_DIR: "/state/lane-2",
+        AGENT_DEVICE_PLATFORM: "android",
+        AGENT_DEVICE_SERIAL: "emulator-5554",
+      },
+    );
   });
 });
 
