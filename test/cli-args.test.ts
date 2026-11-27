@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { UsageError, parseLaneSwitchArgs, parseLaneUpArgs } from "../src/cli-args";
+import { UsageError, parseLaneEnvArgs, parseLaneSwitchArgs, parseLaneUpArgs } from "../src/cli-args";
 
 describe("lane up arguments", () => {
   test("default to an iOS development lane", () => {
@@ -8,6 +8,7 @@ describe("lane up arguments", () => {
       environment: "development",
       stock: false,
       tablet: false,
+      shellExport: false,
     });
   });
 
@@ -30,6 +31,14 @@ describe("lane up arguments", () => {
     expect(parseLaneUpArgs(["android", "staging", "--wait", "0"])).toMatchObject({
       environment: "staging",
       waitSeconds: 0,
+    });
+  });
+
+  test("switch to a shell export line with --export anywhere on the line", () => {
+    expect(parseLaneUpArgs(["--export", "android", "staging"])).toMatchObject({
+      platform: "android",
+      environment: "staging",
+      shellExport: true,
     });
   });
 
@@ -57,5 +66,24 @@ describe("lane switch arguments", () => {
     expect(() => parseLaneSwitchArgs([], "/work")).toThrow(UsageError);
     expect(() => parseLaneSwitchArgs(["lane-1"], "/work")).toThrow("<laneId> <worktreePath>");
     expect(() => parseLaneSwitchArgs(["lane-1", "/a", "/b"], "/work")).toThrow(UsageError);
+  });
+});
+
+describe("lane env arguments", () => {
+  test("default to the current worktree and any platform", () => {
+    expect(parseLaneEnvArgs([], "/work/feature")).toEqual({});
+  });
+
+  test("resolve --worktree against the current directory and take --platform", () => {
+    expect(parseLaneEnvArgs(["--platform", "android", "--worktree", "../develop"], "/work/feature")).toEqual({
+      worktreePath: "/work/develop",
+      platform: "android",
+    });
+  });
+
+  test("reject a bad platform, a missing value and stray arguments", () => {
+    expect(() => parseLaneEnvArgs(["--platform", "iphone"], "/work")).toThrow("ios or android");
+    expect(() => parseLaneEnvArgs(["--worktree"], "/work")).toThrow(UsageError);
+    expect(() => parseLaneEnvArgs(["ios"], "/work")).toThrow("does not take ios");
   });
 });

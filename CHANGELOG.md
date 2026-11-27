@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `simfleet lane up --export` prints one `export SIMFLEET_LANE_ID=... SIMFLEET_DEVICE_ID=...
+  RCT_METRO_PORT=... SIMFLEET_APP_ID=... AGENT_DEVICE_STATE_DIR=...` line (plus the agent-device
+  platform and UDID or serial) instead of JSON, for `eval`. `simfleet lane env [--worktree <path>]
+  [--platform ios|android]` prints the same line for the lane a worktree already holds, read-only.
+  Backed by `GET /api/v1/lanes/{laneId}/env`.
 - `simfleet lane wait <lane-id> [--timeout <seconds>]` and `simfleet lane launch <lane-id> --wait` block
   until the app loaded its JS bundle since the latest launch, and fail with the Metro bundling error,
   "Metro exited", or a timeout. Backed by `GET /api/v1/lanes/{laneId}/bundle`.

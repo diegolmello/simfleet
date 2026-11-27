@@ -15,6 +15,9 @@ Mutations return a non-2xx response with `{ "error": "..." }` when rejected.
   latest launch: `{ "laneId", "state": "loading" }`, `{ "state": "loaded", "line" }`, or
   `{ "state": "failed", "error" }` (a Metro bundling error, or Metro exited). Release lanes return 409.
   `simfleet lane wait` polls it.
+- `GET /api/v1/lanes/{laneId}/env` returns a running lane's `laneId`, `platform`, `appId`, `deviceId`
+  (`serial` on Android), `port`, `metroUrl`, `agentDeviceStateDir` and `agentDeviceEnv`, the same
+  fields `lane up` returns. A stopped lane returns 409. `simfleet lane env` reads it.
 - `GET /api/v1/simulator-creation-options` returns installed device-type and runtime identifiers.
 - `GET /api/v1/native-builds/plan?worktreePath=...&mode=debug&simulatorUdid=...` reports the native
   fingerprint, cache hit/miss, artifact, installation state, Google services file, and whether its

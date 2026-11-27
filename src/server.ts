@@ -74,6 +74,7 @@ import {
 import {
   LanePoolFullError,
   agentDeviceEnvironment,
+  agentDeviceStateDirectory,
   createAgentDeviceStateDirectory,
   explicitLaneDevice,
   holdersOtherThan,
@@ -1134,30 +1135,33 @@ async function finishLane(
     await stopLane(session).catch(() => undefined);
     throw new Error(`Metro did not become ready on port ${session.port}; see ${session.logPath}`);
   }
-  const serial = input.platform === "android" ? await serialForAvd(session.simulatorUdid) : null;
-  const agentDeviceStateDir = createAgentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
+  createAgentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
   return {
     lane: session,
-    laneId: session.id,
-    platform: input.platform,
-    appId: session.bundleId,
-    agentDeviceStateDir,
-    agentDeviceEnv: agentDeviceEnvironment(
-      agentDeviceStateDir,
-      input.platform,
-      session.simulatorUdid,
-      serial,
-    ),
-    deviceId: session.simulatorUdid,
-    ...(input.platform === "android" ? { serial } : {}),
+    ...(await laneConnection(session)),
     ...(health ? { health } : {}),
     ...(skippedUnhealthy.length ? { skippedUnhealthy } : {}),
-    port: session.port,
-    metroUrl: `http://${FLEET_CONFIG.host}:${session.port}`,
     reused: reserved.reused,
     bootedByLane: Boolean(session.bootedByLane),
     stock,
     tablet: Boolean(session.tablet),
+  };
+}
+
+async function laneConnection(session: FleetSession) {
+  const platform = sessionPlatform(session);
+  const serial = platform === "android" ? await serialForAvd(session.simulatorUdid) : null;
+  const agentDeviceStateDir = agentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
+  return {
+    laneId: session.id,
+    platform,
+    appId: session.bundleId,
+    agentDeviceStateDir,
+    agentDeviceEnv: agentDeviceEnvironment(agentDeviceStateDir, platform, session.simulatorUdid, serial),
+    deviceId: session.simulatorUdid,
+    ...(platform === "android" ? { serial } : {}),
+    port: session.port,
+    metroUrl: `http://${FLEET_CONFIG.host}:${session.port}`,
   };
 }
 
@@ -1657,6 +1661,7 @@ function capabilitiesPayload() {
       nativeBuildJob: "/api/v1/native-builds/jobs/{jobId}",
       laneLaunchJob: "/api/v1/lanes/launch-jobs/{jobId}",
       laneBundle: "/api/v1/lanes/{laneId}/bundle",
+      laneEnv: "/api/v1/lanes/{laneId}/env",
       laneSwitch: "/api/v1/lanes/{laneId}/switch",
       simulatorActionJob: "/api/v1/simulators/jobs/{jobId}",
       stream: "/api/v1/simulators/{udid}/stream?format=mjpeg&version=v2",
@@ -2173,6 +2178,14 @@ const server = Bun.serve<ControlSocketData>({
         const session = loadState().sessions.find((candidate) => candidate.id === bundleMatch[1]);
         if (!session) return errorResponse("Unknown fleet lane", 404);
         return json({ laneId: session.id, ...laneBundleStatus(session) });
+      }
+      const envMatch = url.pathname.match(/^\/api\/v1\/lanes\/([^/]+)\/env$/);
+      if (request.method === "GET" && envMatch) {
+        const laneId = decodeURIComponent(envMatch[1]);
+        const session = loadState().sessions.find((candidate) => candidate.id === laneId);
+        if (!session) return errorResponse("Unknown fleet lane", 404);
+        if (!sessionIsActive(session)) return errorResponse(`Lane ${laneId} is not running`, 409);
+        return json(await laneConnection(session));
       }
       const logMatch = url.pathname.match(/^\/api\/v1\/lanes\/([^/]+)\/log$/);
       if (request.method === "GET" && logMatch) {

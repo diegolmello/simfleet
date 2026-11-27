@@ -52,7 +52,7 @@ the HTTP/WebSocket contract.
 - **Get every device from `simfleet lane up`** (`--stock` / `--tablet` when needed). Do not boot, pick,
   or create devices yourself. The fleet is a fixed pool; it never creates simulators or emulators.
 - **Pin agent-device to the lane.** `lane up` prints `agentDeviceEnv` in its JSON and the same values
-  as `export` lines on stderr: `AGENT_DEVICE_STATE_DIR`, `AGENT_DEVICE_PLATFORM`, and
+  in one `export` line on stderr: `AGENT_DEVICE_STATE_DIR`, `AGENT_DEVICE_PLATFORM`, and
   `AGENT_DEVICE_UDID` (iOS) or `AGENT_DEVICE_SERIAL` (Android). Set all of them on every
   `agent-device` command that drives the lane's device, and open the app by the printed `appId`. The
   state directory alone does not pick a device ("AMBIGUOUS_MATCH: 5 devices match"); the UDID/serial
@@ -80,9 +80,16 @@ the HTTP/WebSocket contract.
 One command gives this session a device and a Metro port nobody else holds:
 
 ```bash
-simfleet lane up ios                    # or: simfleet lane up android  [environment] [--device <udid|avd>] [--stock] [--tablet] [--wait <seconds>]
-export AGENT_DEVICE_STATE_DIR="..." AGENT_DEVICE_PLATFORM="..." AGENT_DEVICE_UDID="..."   # the export lines it prints (AGENT_DEVICE_SERIAL on Android)
+eval "$(simfleet lane up ios --export)"   # or: android  [environment] [--device <udid|avd>] [--stock] [--tablet] [--wait <seconds>]
+eval "$(simfleet lane env --platform ios)" && agent-device ...   # every later command: shell vars do not persist between tool calls
 ```
+
+`--export` prints one line instead of JSON: `export SIMFLEET_LANE_ID=... SIMFLEET_DEVICE_ID=...
+RCT_METRO_PORT=... SIMFLEET_APP_ID=... AGENT_DEVICE_STATE_DIR=... AGENT_DEVICE_PLATFORM=...
+AGENT_DEVICE_UDID=...` (`SIMFLEET_SERIAL`/`AGENT_DEVICE_SERIAL` on Android). `simfleet lane env
+[--worktree <path>] [--platform ios|android]` reprints it read-only for the lane this worktree already
+holds, so after context compaction run that; never pipe `lane up` through `tail`, re-parse `lane list`, or
+invent an `AGENT_DEVICE_STATE_DIR`: take it from this line.
 
 Pass a specific pool device with `--device <udid|avd>` (for example `simfleet lane up ios --device
 9215283A-...`); do not pad positionals with `""` to reach it.

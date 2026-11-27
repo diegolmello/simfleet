@@ -2,8 +2,15 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { UsageError, parseLaneSwitchArgs, parseLaneUpArgs } from "./cli-args";
+import { UsageError, parseLaneEnvArgs, parseLaneSwitchArgs, parseLaneUpArgs } from "./cli-args";
 import { acquireWhenFree, type LaneAcquireAttempt } from "./lane-wait";
+import {
+  laneShellVariables,
+  shellExportLine,
+  worktreeLane,
+  type LaneConnection,
+  type ListedLane,
+} from "./lane-env";
 
 const baseUrl = process.env.SIM_FLEET_URL || "http://127.0.0.1:8790";
 const args = process.argv.slice(2);
@@ -33,7 +40,7 @@ function identityHeaders(): Record<string, string> {
 
 function worktreeRoot(): string {
   const result = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
-  if (result.status !== 0) throw new Error("Run simfleet lane up from inside a git worktree");
+  if (result.status !== 0) throw new Error("Run simfleet lane from inside a git worktree");
   return result.stdout.trim();
 }
 
@@ -75,14 +82,17 @@ function usage(): never {
   simfleet sim rotate <udid> <orientation>
   simfleet sim open-url <udid> <url>
   simfleet sim shake <udid>
-  simfleet lane up [ios|android] [environment] [--device <id>] [--stock] [--tablet] [--wait <seconds>]
+  simfleet lane up [ios|android] [environment] [--device <id>] [--stock] [--tablet] [--wait <seconds>] [--export]
                                       lease a free pool device + Metro port for this worktree and session;
                                       checks the device and repairs what the last session left (lock screen,
                                       RTL, font scale, locale, network, app data); skips a device it cannot
                                       repair and reports why; --device picks one pool device (udid or AVD);
                                       --stock uses an unslimmed device (push, photos, TalkBack, ...);
                                       --tablet uses the (stock) tablet pool; when the pool is full it waits
-                                      for a device to free (default ${DEFAULT_LANE_WAIT_SECONDS}s)
+                                      for a device to free (default ${DEFAULT_LANE_WAIT_SECONDS}s); --export prints
+                                      one shell export line instead of JSON, for eval "$(...)"
+  simfleet lane env [--worktree <path>] [--platform ios|android]
+                                      print the export line of the lane already up for this worktree
   simfleet lane switch <laneId> <worktreePath>
                                       keep the lane's device, claim and port; serve another worktree's Metro
                                       on it (then native ensure + lane launch, as printed)
@@ -217,7 +227,7 @@ const DEFAULT_LANE_WAIT_SECONDS = 1800;
 const LANE_RETRY_INTERVAL_MS = 10_000;
 
 async function laneUp(rest: string[]): Promise<unknown> {
-  const { platform, environment, deviceId, stock, tablet, waitSeconds: requestedWait } =
+  const { platform, environment, deviceId, stock, tablet, shellExport, waitSeconds: requestedWait } =
     parseLaneUpArgs(rest);
   const kind = tablet ? "tablet" : stock ? "stock" : "slim";
   const waitSeconds = requestedWait ?? DEFAULT_LANE_WAIT_SECONDS;
@@ -243,12 +253,20 @@ async function laneUp(rest: string[]): Promise<unknown> {
       console.error(
         `Every ${kind} ${platform} lane device is taken (${poolHolders.join("; ")}); waiting up to ${waitSeconds}s for one to free`,
       ),
-  })) as { agentDeviceEnv?: Record<string, string>; skippedUnhealthy?: string[] };
+  })) as LaneConnection & { skippedUnhealthy?: string[] };
   for (const skipped of acquired.skippedUnhealthy || []) console.error(`Skipped ${skipped}`);
-  for (const [name, value] of Object.entries(acquired.agentDeviceEnv || {})) {
-    console.error(`export ${name}="${value}"`);
-  }
+  const exportLine = shellExportLine(laneShellVariables(acquired));
+  if (shellExport) return exportLine;
+  console.error(exportLine);
   return acquired;
+}
+
+async function laneEnv(rest: string[]): Promise<string> {
+  const { worktreePath = worktreeRoot(), platform } = parseLaneEnvArgs(rest, process.cwd());
+  const { lanes } = (await request("/api/v1/lanes")) as { lanes: ListedLane[] };
+  const lane = worktreeLane(lanes, worktreePath, platform);
+  const connection = (await request(`/api/v1/lanes/${encodeURIComponent(lane.id)}/env`)) as LaneConnection;
+  return shellExportLine(laneShellVariables(connection));
 }
 
 function optionValue(argumentList: string[], name: string): string | undefined {
@@ -430,6 +448,7 @@ async function main(): Promise<unknown> {
   if (domain === "lane") {
     if (command === "list") return request("/api/v1/lanes");
     if (command === "up") return laneUp(rest);
+    if (command === "env") return laneEnv(rest);
     if (command === "switch") {
       const { laneId, worktreePath } = parseLaneSwitchArgs(rest, process.cwd());
       const switched = (await post(`/api/v1/lanes/${encodeURIComponent(laneId)}/switch`, {

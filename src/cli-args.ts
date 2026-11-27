@@ -8,6 +8,7 @@ export type LaneUpArgs = {
   deviceId?: string;
   stock: boolean;
   tablet: boolean;
+  shellExport: boolean;
   waitSeconds?: number;
 };
 
@@ -46,6 +47,7 @@ export function parseLaneUpArgs(rest: string[]): LaneUpArgs {
     ...(deviceId ? { deviceId } : {}),
     stock: rest.includes("--stock"),
     tablet: rest.includes("--tablet"),
+    shellExport: rest.includes("--export"),
     ...(waitSeconds === undefined ? {} : { waitSeconds }),
   };
 }
@@ -59,4 +61,24 @@ export function parseLaneSwitchArgs(
     throw new UsageError("lane switch takes <laneId> <worktreePath>");
   }
   return { laneId, worktreePath: path.resolve(cwd, worktreePath) };
+}
+
+export type LaneEnvArgs = { worktreePath?: string; platform?: "ios" | "android" };
+
+export function parseLaneEnvArgs(rest: string[], cwd: string): LaneEnvArgs {
+  const worktree = flagValue(rest, "--worktree");
+  const platform = flagValue(rest, "--platform");
+  const unknown = rest.filter(
+    (argument, index) =>
+      !["--worktree", "--platform"].includes(argument) &&
+      !["--worktree", "--platform"].includes(rest[index - 1] ?? ""),
+  );
+  if (unknown.length) throw new UsageError(`lane env does not take ${unknown.join(" ")}`);
+  if (platform !== undefined && platform !== "ios" && platform !== "android") {
+    throw new UsageError(`--platform takes ios or android, got ${platform}`);
+  }
+  return {
+    ...(worktree ? { worktreePath: path.resolve(cwd, worktree) } : {}),
+    ...(platform ? { platform } : {}),
+  };
 }
