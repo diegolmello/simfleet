@@ -133,10 +133,13 @@ its causes; do not try to work around it.
 Then install the app on that device if it is missing, and launch it against the lane's Metro:
 
 ```bash
-simfleet lane launch <lane-id> --wait   # points the app at the lane's Metro, (re)starts it, blocks until the JS bundle loaded
-simfleet lane wait <lane-id> [--timeout <seconds>]   # same wait on its own (default 600 s)
-simfleet lane open-url <lane-id> <path-or-url>
+simfleet lane launch [lane-id] --wait   # points the app at the lane's Metro, (re)starts it, blocks until the JS bundle loaded
+simfleet lane wait [lane-id] [--timeout <seconds>]   # same wait on its own (default 600 s)
+simfleet lane open-url [lane-id] <path-or-url>
 ```
+
+Without a lane id, `launch`, `wait`, `log`, `stop` and `open-url` act on this worktree's lane; add
+`--platform ios|android` when the worktree holds one of each. `-h` after any subcommand prints its usage.
 
 Wait for the bundle with `lane launch --wait` or `lane wait`, never by grepping `lane log`: Metro
 prints no "100%" line, and a failed build prints the same `BUNDLE ./index.js` line as a finished one.
@@ -215,7 +218,8 @@ Always pass the lane id. Subagents share their parent's session, so a bare `lane
 
 Lanes whose Claude Code session exits or sits idle for 30 minutes are torn down automatically, and
 devices the fleet booted shut down after 30 minutes unattended, but do not rely on it: run `lane down <lane-id>`
-when the work is done.
+when the work is done. A lane command on a lane that already ended answers 410 with when and why it
+ended; run `lane up` for a new lane. `lane down` on an ended lane succeeds and reports `alreadyEnded`.
 
 ## Report
 

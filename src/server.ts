@@ -23,6 +23,7 @@ import {
   setFleetBooted,
   setSlimOptOut,
   slimOptOuts,
+  endedLane,
   unhealthyDevices,
   updateState,
   type AgentIdentity,
@@ -88,6 +89,7 @@ import {
   type LaneKind,
 } from "./lanes";
 import { bundleStatus, launchMarker } from "./bundle";
+import { endedLaneMessage, withEndedLane, type LaneEndReason } from "./ended-lanes";
 import { assertDiskFloor } from "./disk";
 import {
   checkAndroidHealth,
@@ -307,6 +309,16 @@ async function body(request: Request): Promise<Record<string, unknown>> {
   } catch {
     throw new Error("Expected a JSON request body");
   }
+}
+
+function missingLane(id: string): HttpError {
+  const ended = endedLane(id);
+  return ended ? new HttpError(endedLaneMessage(ended), 410) : new HttpError(`Unknown fleet lane ${id}`, 404);
+}
+
+function missingLaneResponse(id: string): Response {
+  const missing = missingLane(id);
+  return errorResponse(missing, missing.status);
 }
 
 function errorResponse(error: unknown, status = 400): Response {
@@ -789,7 +801,10 @@ async function shutdownDevice(deviceId: string, platform: DevicePlatform): Promi
  * owner's claim, and the device itself when the lane booted it. The device
  * shuts down outside the session lock so other lanes are not held up by it.
  */
-async function stopLane(session: FleetSession): Promise<{ deviceShutdown: boolean }> {
+async function stopLane(
+  session: FleetSession,
+  reason: LaneEndReason,
+): Promise<{ deviceShutdown: boolean }> {
   const platform = sessionPlatform(session);
   const stopped = await serializeSessionMutation(async () => {
     if (!loadState().sessions.some((candidate) => candidate.id === session.id)) return false;
@@ -799,6 +814,11 @@ async function stopLane(session: FleetSession): Promise<{ deviceShutdown: boolea
     if (platform === "android") await removeLaneReverse(session).catch(() => undefined);
     updateState((state) => {
       state.sessions = state.sessions.filter((candidate) => candidate.id !== session.id);
+      state.endedLanes = withEndedLane(state.endedLanes || [], {
+        id: session.id,
+        reason,
+        endedAt: new Date().toISOString(),
+      });
     });
     if (session.owner) {
       releaseAttachment(session.simulatorUdid, session.owner.agent, session.owner.sessionId);
@@ -818,7 +838,11 @@ async function stopSession(
   fromDashboard: boolean,
 ): Promise<Response> {
   const session = loadState().sessions.find((candidate) => candidate.id === id);
-  if (!session) return errorResponse("Unknown fleet session", 404);
+  if (!session) {
+    const ended = endedLane(id);
+    if (ended) return json({ stopped: id, alreadyEnded: endedLaneMessage(ended) });
+    return errorResponse(missingLane(id), 404);
+  }
   const refusal = laneStopRefusal(
     id,
     session.owner,
@@ -827,7 +851,7 @@ async function stopSession(
     fromDashboard,
   );
   if (refusal) return errorResponse(refusal, caller ? 409 : 400);
-  return json({ stopped: id, ...(await stopLane(session)) });
+  return json({ stopped: id, ...(await stopLane(session, "stopped")) });
 }
 
 const METRO_PORT_RELEASE_MS = 15_000;
@@ -855,7 +879,7 @@ async function switchLane(
 ): Promise<{ lane: FleetSession } & Record<string, unknown>> {
   const switched = await serializeSessionMutation(async () => {
     const session = loadState().sessions.find((candidate) => candidate.id === id);
-    if (!session) throw new HttpError("Unknown fleet lane", 404);
+    if (!session) throw missingLane(id);
     const refusal = laneStopRefusal(
       id,
       session.owner,
@@ -1098,7 +1122,7 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
           await runSimulatorAction(stock ? "boot-stock" : "boot", session.simulatorUdid);
         }
       } catch (error) {
-        await stopLane(session).catch(() => undefined);
+        await stopLane(session, "start-failed").catch(() => undefined);
         throw error;
       }
     }
@@ -1110,7 +1134,7 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
       recordDeviceHealth(session.simulatorUdid, input.platform, health.causes);
       invalidateStatus();
       if (!health.healthy) {
-        await stopLane(session).catch(() => undefined);
+        await stopLane(session, "start-failed").catch(() => undefined);
         const unhealthy = `${session.simulatorUdid} is unhealthy: ${health.causes.join("; ")}`;
         if (input.deviceId) throw new HttpError(`Device ${unhealthy}`, 409);
         console.warn("[sim-fleet] skipping lane device;", unhealthy);
@@ -1132,7 +1156,7 @@ async function finishLane(
   const stock = Boolean(session.stock);
   const metroReady = await waitForMetro(session, 120_000);
   if (!metroReady) {
-    await stopLane(session).catch(() => undefined);
+    await stopLane(session, "start-failed").catch(() => undefined);
     throw new Error(`Metro did not become ready on port ${session.port}; see ${session.logPath}`);
   }
   createAgentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
@@ -1230,11 +1254,12 @@ async function stopOrphanedLanes(): Promise<void> {
   ownersMissingLastTick = missingOwners;
   for (const lane of orphans) {
     const ownerRunning = sessions.some((session) => session.sessionId === lane.owner?.sessionId);
+    const reason = ownerRunning ? "lease-expired" : "orphaned";
     console.info(
       `${new Date().toISOString()} [sim-fleet] lane-reaper`,
-      JSON.stringify({ event: ownerRunning ? "lease-expired" : "orphaned", laneId: lane.id, owner: lane.owner }),
+      JSON.stringify({ event: reason, laneId: lane.id, owner: lane.owner }),
     );
-    await stopLane(lane).catch((error) =>
+    await stopLane(lane, reason).catch((error) =>
       console.error("[sim-fleet] lane-reaper failed", lane.id, error),
     );
   }
@@ -1279,7 +1304,7 @@ async function waitForMetro(session: FleetSession, timeoutMs = 15_000): Promise<
 
 async function launchLane(id: string): Promise<Record<string, unknown>> {
   const session = loadState().sessions.find((candidate) => candidate.id === id);
-  if (!session) throw new HttpError("Unknown fleet session", 404);
+  if (!session) throw missingLane(id);
   if (session.mode === "debug" && !(await waitForMetro(session))) {
     throw new HttpError(`Metro on port ${session.port} is not ready yet`, 409);
   }
@@ -2132,7 +2157,7 @@ const server = Bun.serve<ControlSocketData>({
           const session = loadState().sessions.find(
             (candidate) => candidate.id === sessionMatch[1],
           );
-          if (!session) return errorResponse("Unknown fleet session", 404);
+          if (!session) return missingLaneResponse(sessionMatch[1]);
           recordTouch(request, session.simulatorUdid, sessionPlatform(session));
           if (session.mode === "release") {
             const job = startLaneLaunchJob(session.id);
@@ -2144,7 +2169,7 @@ const server = Bun.serve<ControlSocketData>({
           return await launchSession(session.id);
         }
         const session = loadState().sessions.find((candidate) => candidate.id === sessionMatch[1]);
-        if (!session) return errorResponse("Unknown fleet session", 404);
+        if (!session) return missingLaneResponse(sessionMatch[1]);
         const target = laneDeepLink(session, await body(request));
         recordTouch(request, session.simulatorUdid, sessionPlatform(session));
         if (sessionPlatform(session) === "android") {
@@ -2176,21 +2201,21 @@ const server = Bun.serve<ControlSocketData>({
       const bundleMatch = url.pathname.match(/^\/api\/v1\/lanes\/([^/]+)\/bundle$/);
       if (request.method === "GET" && bundleMatch) {
         const session = loadState().sessions.find((candidate) => candidate.id === bundleMatch[1]);
-        if (!session) return errorResponse("Unknown fleet lane", 404);
+        if (!session) return missingLaneResponse(bundleMatch[1]);
         return json({ laneId: session.id, ...laneBundleStatus(session) });
       }
       const envMatch = url.pathname.match(/^\/api\/v1\/lanes\/([^/]+)\/env$/);
       if (request.method === "GET" && envMatch) {
         const laneId = decodeURIComponent(envMatch[1]);
         const session = loadState().sessions.find((candidate) => candidate.id === laneId);
-        if (!session) return errorResponse("Unknown fleet lane", 404);
+        if (!session) return missingLaneResponse(laneId);
         if (!sessionIsActive(session)) return errorResponse(`Lane ${laneId} is not running`, 409);
         return json(await laneConnection(session));
       }
       const logMatch = url.pathname.match(/^\/api\/v1\/lanes\/([^/]+)\/log$/);
       if (request.method === "GET" && logMatch) {
         const session = loadState().sessions.find((candidate) => candidate.id === logMatch[1]);
-        if (!session) return errorResponse("Unknown fleet lane", 404);
+        if (!session) return missingLaneResponse(logMatch[1]);
         const logText = fs.existsSync(session.logPath)
           ? fs.readFileSync(session.logPath, "utf8")
           : "";

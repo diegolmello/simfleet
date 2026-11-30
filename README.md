@@ -150,9 +150,9 @@ Run `simfleet help` for everything. The most used commands:
 | `simfleet sim\|emu tap\|swipe\|type\|key\|button\|open-url <id> …` | Drive a device |
 | `simfleet lane up [ios\|android] [env] [device] [--stock] [--tablet] [--wait <s>]` | Lease a free pool device and Metro port; waits up to 30 min when the pool is full |
 | `simfleet lane down <lane-id>` | Return the lane's Metro, port, claim, state dir, and the device it booted |
-| `simfleet lane launch <lane-id> [--wait] [--timeout <s>]` | Open the app on the lane's Metro; `--wait` blocks until the JS bundle loads |
-| `simfleet lane wait <lane-id> [--timeout <s>]` | Block until the app loaded its JS bundle since the latest launch |
-| `simfleet lane open-url\|log\|stop <lane-id>` | Operate a lane |
+| `simfleet lane launch [lane-id] [--wait] [--timeout <s>]` | Open the app on the lane's Metro; `--wait` blocks until the JS bundle loads |
+| `simfleet lane wait [lane-id] [--timeout <s>]` | Block until the app loaded its JS bundle since the latest launch |
+| `simfleet lane open-url\|log\|stop [lane-id]` | Operate a lane; without a lane id, the current worktree's (`--platform ios\|android` when it holds both) |
 | `simfleet native plan\|ensure …` | Inspect or fill the native build cache |
 | `simfleet claim <device> [note]` · `release <device>` | Hold a device for this agent session |
 | `simfleet worktree create <name> <branch>` | Create a worktree prepared for the fleet |

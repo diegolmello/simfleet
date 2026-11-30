@@ -2,7 +2,16 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { UsageError, parseLaneEnvArgs, parseLaneSwitchArgs, parseLaneUpArgs } from "./cli-args";
+import {
+  UsageError,
+  isHelpRequest,
+  parseLaneEnvArgs,
+  parseLaneSwitchArgs,
+  parseLaneTargetArgs,
+  parseLaneUpArgs,
+  usageFor,
+  type LaneTargetArgs,
+} from "./cli-args";
 import { acquireWhenFree, type LaneAcquireAttempt } from "./lane-wait";
 import {
   laneShellVariables,
@@ -45,8 +54,8 @@ function worktreeRoot(): string {
 }
 
 function usage(): never {
-  const help = ["help", "--help", "-h"].includes(args[0] ?? "");
-  (help ? console.log : console.error)(`Usage:
+  const help = isHelpRequest(args);
+  const usageText = `Usage:
   simfleet serve [--no-tray]          start the dashboard + API (127.0.0.1:8790)
   simfleet tray                       run the macOS menu-bar icon
   simfleet init                       write a starter .sim-fleet/project.json
@@ -98,13 +107,16 @@ function usage(): never {
                                       on it (then native ensure + lane launch, as printed)
   simfleet lane down [laneId]         stop this session's lanes (Metro, claim, device it booted)
   simfleet lane list
-  simfleet lane launch <laneId> [--wait] [--timeout <seconds>]
+  simfleet lane launch [laneId] [--wait] [--timeout <seconds>] [--platform ios|android]
                                       (re)start the app on the lane's Metro; --wait blocks until the JS bundle loads
-  simfleet lane wait <laneId> [--timeout <seconds>]
+  simfleet lane wait [laneId] [--timeout <seconds>] [--platform ios|android]
                                       block until the app finished loading the JS bundle since its latest launch
                                       (default timeout ${DEFAULT_BUNDLE_TIMEOUT_SECONDS}s)
-  simfleet lane <stop|log> <laneId>
-  simfleet lane open-url <laneId> <url-or-path>`);
+  simfleet lane <stop|log> [laneId] [--platform ios|android]
+  simfleet lane open-url [laneId] <url-or-path> [--platform ios|android]
+                                      launch, wait, stop, log and open-url act on this worktree's lane
+                                      when no laneId is given; --platform picks one when it holds two`;
+  (help ? console.log : console.error)(usageFor(usageText, args[0]));
   process.exit(help ? 0 : 2);
 }
 
@@ -269,14 +281,6 @@ async function laneEnv(rest: string[]): Promise<string> {
   return shellExportLine(laneShellVariables(connection));
 }
 
-function optionValue(argumentList: string[], name: string): string | undefined {
-  const index = argumentList.indexOf(name);
-  if (index === -1) return undefined;
-  const value = argumentList[index + 1];
-  if (value === undefined) usage();
-  return value;
-}
-
 async function waitForBundle(laneId: string, timeoutSeconds: number): Promise<unknown> {
   const deadline = Date.now() + timeoutSeconds * 1000;
   for (;;) {
@@ -309,7 +313,14 @@ async function getScreenSize(udid: string): Promise<{ width: number; height: num
   return { width, height };
 }
 
+async function laneIdFor(target: LaneTargetArgs): Promise<string> {
+  if (target.laneId !== undefined) return target.laneId;
+  const { lanes } = (await request("/api/v1/lanes")) as { lanes: ListedLane[] };
+  return worktreeLane(lanes, worktreeRoot(), target.platform).id;
+}
+
 async function main(): Promise<unknown> {
+  if (isHelpRequest(args)) usage();
   const [domain, command, ...rest] = args;
   if (domain === "status") return request("/api/v1/status");
   if (domain === "ports") return request("/api/v1/ports");
@@ -462,8 +473,9 @@ async function main(): Promise<unknown> {
       const { lanes } = (await request("/api/v1/lanes")) as {
         lanes: Array<{ id: string; owner?: { agent: string; sessionId: string } }>;
       };
-      const ids = rest[0]
-        ? [rest[0]]
+      const { laneId } = parseLaneTargetArgs("down", rest);
+      const ids = laneId
+        ? [laneId]
         : lanes
             .filter(
               (lane) =>
@@ -476,23 +488,26 @@ async function main(): Promise<unknown> {
       for (const id of ids) stopped.push(await post(`/api/v1/lanes/${encodeURIComponent(id)}/stop`));
       return { stopped };
     }
-    if (["launch", "stop", "wait"].includes(command || "") && rest[0]) {
-      const laneId = rest[0];
-      const timeoutSeconds = number(optionValue(rest, "--timeout"), DEFAULT_BUNDLE_TIMEOUT_SECONDS);
+    if (command === "launch" || command === "wait" || command === "stop") {
+      const target = parseLaneTargetArgs(command, rest);
+      const laneId = await laneIdFor(target);
+      const timeoutSeconds = target.timeoutSeconds ?? DEFAULT_BUNDLE_TIMEOUT_SECONDS;
       if (command === "wait") return waitForBundle(laneId, timeoutSeconds);
       const started = await post(`/api/v1/lanes/${encodeURIComponent(laneId)}/${command}`);
       if (command === "stop") return started;
       const launched = (await waitForJob(started, "Lane launch failed")) as { delivery?: string };
-      if (!rest.includes("--wait") || launched.delivery !== "metro") return launched;
+      if (!target.wait || launched.delivery !== "metro") return launched;
       return { ...launched, bundle: await waitForBundle(laneId, timeoutSeconds) };
     }
-    if (command === "open-url" && rest[0] && rest[1]) {
-      return post(`/api/v1/lanes/${encodeURIComponent(rest[0])}/open-url`, {
-        url: rest.slice(1).join(" "),
+    if (command === "open-url") {
+      const target = parseLaneTargetArgs(command, rest);
+      return post(`/api/v1/lanes/${encodeURIComponent(await laneIdFor(target))}/open-url`, {
+        url: target.url,
       });
     }
-    if (command === "log" && rest[0]) {
-      return request(`/api/v1/lanes/${encodeURIComponent(rest[0])}/log`);
+    if (command === "log") {
+      const target = parseLaneTargetArgs(command, rest);
+      return request(`/api/v1/lanes/${encodeURIComponent(await laneIdFor(target))}/log`);
     }
     usage();
   }

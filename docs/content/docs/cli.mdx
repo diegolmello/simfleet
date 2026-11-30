@@ -69,10 +69,12 @@ When `w h` are omitted the CLI reads the screen size from the device, so coordin
 | `simfleet lane list` | Lanes with Metro health |
 | `simfleet lane up [ios\|android] [env] [device] [--stock] [--tablet] [--wait <s>]` | Lease a free device from the project's pool and a Metro port for this session; waits for a device to free (default 1800 s) when the pool is full |
 | `simfleet lane down <lane-id>` | Stop your lane: Metro, port, claim, agent-device state dir, and the device it booted |
-| `simfleet lane launch <lane-id> [--wait] [--timeout <s>]` | Open the app on the lane's Metro; `--wait` blocks until the JS bundle loads |
-| `simfleet lane wait <lane-id> [--timeout <s>]` | Block until the app loaded its JS bundle since the latest launch |
-| `simfleet lane stop\|log <lane-id>` | Operate a lane |
-| `simfleet lane open-url <lane-id> <url-or-path>` | Open a deep link with the lane's scheme |
+| `simfleet lane launch [lane-id] [--wait] [--timeout <s>]` | Open the app on the lane's Metro; `--wait` blocks until the JS bundle loads |
+| `simfleet lane wait [lane-id] [--timeout <s>]` | Block until the app loaded its JS bundle since the latest launch |
+| `simfleet lane stop\|log [lane-id]` | Operate a lane |
+| `simfleet lane open-url [lane-id] <url-or-path>` | Open a deep link with the lane's scheme |
+
+Without a lane id, `launch`, `wait`, `stop`, `log` and `open-url` act on the current worktree's lane; `--platform ios|android` picks one when the worktree holds both. A lane that already ended answers 410 with when and why it ended.
 | `simfleet worktree create <name> <branch> [start-point]` | Create a fleet-ready worktree |
 | `simfleet native plan <worktree> <debug\|release> [udid]` | Fingerprint and cache status |
 | `simfleet native ensure <worktree> <udid> <debug\|release>` | Build if needed, then install |

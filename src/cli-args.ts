@@ -82,3 +82,83 @@ export function parseLaneEnvArgs(rest: string[], cwd: string): LaneEnvArgs {
     ...(platform ? { platform } : {}),
   };
 }
+
+const HELP_WORDS = ["help", "--help", "-h"];
+const TEXT_INPUT_COMMANDS = ["type"];
+
+export function isHelpRequest(argumentList: string[]): boolean {
+  const [domain, command] = argumentList;
+  if (HELP_WORDS.includes(domain ?? "")) return true;
+  if (TEXT_INPUT_COMMANDS.includes(command ?? "")) return false;
+  return argumentList.some((argument) => argument === "--help" || argument === "-h");
+}
+
+export function usageFor(usageText: string, domain: string | undefined): string {
+  const [heading, ...lines] = usageText.split("\n");
+  const entries: string[][] = [];
+  for (const line of lines) {
+    if (line.startsWith("  simfleet ") || !entries.length) entries.push([line]);
+    else entries[entries.length - 1].push(line);
+  }
+  const domainEntries = entries.filter((entry) => entry[0].startsWith(`  simfleet ${domain} `));
+  if (!domain || HELP_WORDS.includes(domain) || !domainEntries.length) return usageText;
+  return [heading, ...domainEntries.flat()].join("\n");
+}
+
+export type LaneTargetCommand = "launch" | "wait" | "stop" | "log" | "open-url" | "down";
+
+export type LaneTargetArgs = {
+  laneId?: string;
+  platform?: "ios" | "android";
+  wait: boolean;
+  timeoutSeconds?: number;
+  url?: string;
+};
+
+const LANE_TARGET_FLAGS: Record<LaneTargetCommand, { values: string[]; switches: string[] }> = {
+  launch: { values: ["--timeout", "--platform"], switches: ["--wait"] },
+  wait: { values: ["--timeout", "--platform"], switches: [] },
+  stop: { values: ["--platform"], switches: [] },
+  log: { values: ["--platform"], switches: [] },
+  "open-url": { values: ["--platform"], switches: [] },
+  down: { values: [], switches: [] },
+};
+
+export function parseLaneTargetArgs(command: LaneTargetCommand, rest: string[]): LaneTargetArgs {
+  const { values, switches } = LANE_TARGET_FLAGS[command];
+  const positional: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const argument = rest[index];
+    if (values.includes(argument)) {
+      index += 1;
+      continue;
+    }
+    if (switches.includes(argument)) continue;
+    if (argument.startsWith("-")) throw new UsageError(`lane ${command} does not take ${argument}`);
+    positional.push(argument);
+  }
+  const timeout = flagValue(rest, "--timeout");
+  const timeoutSeconds = timeout === undefined ? undefined : Number(timeout);
+  if (timeoutSeconds !== undefined && !Number.isFinite(timeoutSeconds)) {
+    throw new UsageError(`--timeout takes seconds, got ${timeout}`);
+  }
+  const platform = flagValue(rest, "--platform");
+  if (platform !== undefined && platform !== "ios" && platform !== "android") {
+    throw new UsageError(`--platform takes ios or android, got ${platform}`);
+  }
+  const takesUrl = command === "open-url";
+  const [laneId, ...urlParts] = takesUrl && positional.length === 1 ? [undefined, ...positional] : positional;
+  if (laneId === "") throw new UsageError(`lane ${command} got an empty lane id`);
+  if (!takesUrl && urlParts.length) {
+    throw new UsageError(`lane ${command} takes one lane id, got ${positional.join(" ")}`);
+  }
+  const url = urlParts.join(" ");
+  if (takesUrl && !url) throw new UsageError("lane open-url needs a url or path");
+  return {
+    ...(laneId === undefined ? {} : { laneId }),
+    ...(platform ? { platform } : {}),
+    wait: rest.includes("--wait"),
+    ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+    ...(takesUrl ? { url } : {}),
+  };
+}

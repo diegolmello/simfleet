@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { UsageError, parseLaneEnvArgs, parseLaneSwitchArgs, parseLaneUpArgs } from "../src/cli-args";
+import {
+  UsageError,
+  isHelpRequest,
+  parseLaneEnvArgs,
+  parseLaneSwitchArgs,
+  parseLaneTargetArgs,
+  parseLaneUpArgs,
+  usageFor,
+} from "../src/cli-args";
 
 describe("lane up arguments", () => {
   test("default to an iOS development lane", () => {
@@ -85,5 +93,83 @@ describe("lane env arguments", () => {
     expect(() => parseLaneEnvArgs(["--platform", "iphone"], "/work")).toThrow("ios or android");
     expect(() => parseLaneEnvArgs(["--worktree"], "/work")).toThrow(UsageError);
     expect(() => parseLaneEnvArgs(["ios"], "/work")).toThrow("does not take ios");
+  });
+});
+
+describe("help requests", () => {
+  test("count --help or -h after any subcommand", () => {
+    expect(isHelpRequest(["lane", "log", "--help"])).toBe(true);
+    expect(isHelpRequest(["lane", "up", "-h"])).toBe(true);
+    expect(isHelpRequest(["--help"])).toBe(true);
+    expect(isHelpRequest(["help"])).toBe(true);
+  });
+
+  test("leave typed text and ordinary commands alone", () => {
+    expect(isHelpRequest(["sim", "type", "UDID-1", "--help"])).toBe(false);
+    expect(isHelpRequest(["lane", "launch", "lane-1", "--wait"])).toBe(false);
+  });
+});
+
+describe("usage for a domain", () => {
+  const usageText = [
+    "Usage:",
+    "  simfleet status | ports | agents",
+    "  simfleet lane up [ios|android]",
+    "                                      lease a device",
+    "  simfleet lane log [laneId]",
+    "  simfleet sim list",
+  ].join("\n");
+
+  test("keep only that domain's entries with their continuation lines", () => {
+    expect(usageFor(usageText, "lane")).toBe(
+      ["Usage:", "  simfleet lane up [ios|android]", "                                      lease a device", "  simfleet lane log [laneId]"].join("\n"),
+    );
+  });
+
+  test("fall back to the full text for the top-level help or an unknown domain", () => {
+    expect(usageFor(usageText, "--help")).toBe(usageText);
+    expect(usageFor(usageText, "nope")).toBe(usageText);
+  });
+});
+
+describe("lane target arguments", () => {
+  test("leave the lane id out when only flags are given, so the worktree's lane is used", () => {
+    expect(parseLaneTargetArgs("launch", ["--wait"])).toEqual({ wait: true });
+    expect(parseLaneTargetArgs("log", ["--platform", "android"])).toEqual({ wait: false, platform: "android" });
+  });
+
+  test("take the lane id and options in any order", () => {
+    expect(parseLaneTargetArgs("launch", ["--timeout", "90", "lane-1", "--wait"])).toEqual({
+      laneId: "lane-1",
+      wait: true,
+      timeoutSeconds: 90,
+    });
+  });
+
+  test("refuse flags the command does not take instead of reading them as a lane id", () => {
+    expect(() => parseLaneTargetArgs("wait", ["--wait"])).toThrow(new UsageError("lane wait does not take --wait"));
+    expect(() => parseLaneTargetArgs("down", ["--help-me"])).toThrow(UsageError);
+  });
+
+  test("refuse an empty lane id and a second positional", () => {
+    expect(() => parseLaneTargetArgs("launch", ["", "--wait"])).toThrow(
+      new UsageError("lane launch got an empty lane id"),
+    );
+    expect(() => parseLaneTargetArgs("log", ["lane-1", "lane-2"])).toThrow(UsageError);
+  });
+
+  test("refuse a timeout that is not seconds", () => {
+    expect(() => parseLaneTargetArgs("wait", ["--timeout", "soon"])).toThrow(
+      new UsageError("--timeout takes seconds, got soon"),
+    );
+  });
+
+  test("read a lone open-url argument as the url and two as lane id and url", () => {
+    expect(parseLaneTargetArgs("open-url", ["/room/general"])).toEqual({ wait: false, url: "/room/general" });
+    expect(parseLaneTargetArgs("open-url", ["lane-1", "/room/general"])).toMatchObject({
+      laneId: "lane-1",
+      url: "/room/general",
+    });
+    expect(() => parseLaneTargetArgs("open-url", [])).toThrow(new UsageError("lane open-url needs a url or path"));
   });
 });

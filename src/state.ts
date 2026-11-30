@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { FLEET_CONFIG, type AppEnvironment, type BuildMode } from "./config";
+import type { EndedLane } from "./ended-lanes";
 
 export type DevicePlatform = "ios" | "android";
 
@@ -67,6 +68,7 @@ type FleetState = {
   slimOptOuts?: SlimOptOut[];
   fleetBoots?: FleetBoot[];
   unhealthyDevices?: UnhealthyDevice[];
+  endedLanes?: EndedLane[];
 };
 
 const statePath = path.join(FLEET_CONFIG.stateDirectory, "state.json");
@@ -126,6 +128,10 @@ export function recordDeviceHealth(
 
 export function unhealthyDevices(): UnhealthyDevice[] {
   return loadState().unhealthyDevices || [];
+}
+
+export function endedLane(id: string): EndedLane | undefined {
+  return (loadState().endedLanes || []).find((entry) => entry.id === id);
 }
 
 export function saveState(state: FleetState): void {
