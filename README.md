@@ -296,6 +296,7 @@ staging/production never forces a native build. Android lanes are debug-only and
 | `SIM_FLEET_ANDROID_RAM_MB` | `2048` | Guest RAM for emulator boots (unless `avdslimArgs` sets `--ram=`) |
 | `SIM_FLEET_METRO_WORKERS` | `1` | Metro `--max-workers` per lane |
 | `SIM_FLEET_MIN_FREE_GB` | `15` | Free-space floor for `lane up` and `native ensure`; `0` disables |
+| `SIM_FLEET_NATIVE_CACHE_MAX_GB` | `20` | Size cap for the native build cache; each publish evicts the least recently used builds above it; `0` disables |
 | `AVDSLIM_BIN`, `ANDROID_HOME` | `PATH`, `~/Library/Android/sdk` | Android tool locations |
 | `SCRCPY_SERVER_PATH`, `SCRCPY_SERVER_VERSION` | Homebrew scrcpy | scrcpy device server for live Android video |
 

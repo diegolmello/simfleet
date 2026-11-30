@@ -7,6 +7,8 @@ const { calculateNativeFingerprint, readProjectConfig } = require("./native-fing
 
 const CACHES_ROOT = path.join(os.homedir(), "Library", "Caches");
 const DEFAULT_CACHE_DIRECTORY = path.join(CACHES_ROOT, "Sim Fleet", "native");
+const GIGABYTE = 1024 ** 3;
+const DEFAULT_MAX_CACHE_GB = 20;
 
 // Each project keeps its artifacts under its own cache directory so two apps
 // never share a fingerprint namespace.
@@ -31,10 +33,14 @@ function xcodeIdentity() {
   }
 }
 
-function entryDirectory(context, options = {}) {
-  const root = options.cacheDirectory
+function cacheRoot(context, options = {}) {
+  return options.cacheDirectory
     ? path.resolve(options.cacheDirectory.replace(/^~(?=$|\/)/, os.homedir()))
     : projectCacheDirectory(context.projectRoot);
+}
+
+function entryDirectory(context, options = {}) {
+  const root = cacheRoot(context, options);
   const configuration = context.runOptions?.configuration || "Debug";
   const toolchain = crypto
     .createHash("sha1")
@@ -65,10 +71,94 @@ function cachedApp(entry) {
   try {
     const metadata = JSON.parse(fs.readFileSync(path.join(entry, "artifact.json"), "utf8"));
     const appPath = path.join(entry, metadata.appDirectory);
-    return isNativeArtifact(appPath) ? appPath : null;
+    if (!isNativeArtifact(appPath)) return null;
+    markUsed(entry);
+    return appPath;
   } catch {
     return null;
   }
+}
+
+function markUsed(entry) {
+  const now = new Date();
+  try {
+    fs.utimesSync(entry, now, now);
+  } catch {}
+}
+
+function childDirectories(directory) {
+  try {
+    return fs
+      .readdirSync(directory, { withFileTypes: true })
+      .filter((child) => child.isDirectory())
+      .map((child) => path.join(directory, child.name));
+  } catch {
+    return [];
+  }
+}
+
+function diskBytes(target) {
+  const stat = fs.lstatSync(target);
+  if (!stat.isDirectory()) return stat.blocks * 512;
+  return fs
+    .readdirSync(target)
+    .reduce((total, child) => total + diskBytes(path.join(target, child)), 0);
+}
+
+function entryBytes(entry) {
+  const metadataPath = path.join(entry, "artifact.json");
+  let metadata;
+  try {
+    metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
+  } catch {
+    return diskBytes(entry);
+  }
+  if (typeof metadata.bytes === "number") return metadata.bytes;
+  metadata.bytes = diskBytes(entry);
+  fs.writeFileSync(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`);
+  return metadata.bytes;
+}
+
+function cacheEntries(root) {
+  const entryDepth = ["platform", "configuration", "toolchain", "fingerprint"].length;
+  let directories = [root];
+  for (let depth = 0; depth < entryDepth; depth++) directories = directories.flatMap(childDirectories);
+  return directories.map((entry) => ({
+    entry,
+    bytes: entryBytes(entry),
+    lastUsedMs: fs.statSync(entry).mtimeMs,
+  }));
+}
+
+function removeEmptyParents(entry, root) {
+  for (let directory = path.dirname(entry); directory.startsWith(`${root}${path.sep}`); directory = path.dirname(directory)) {
+    try {
+      fs.rmdirSync(directory);
+    } catch {
+      return;
+    }
+  }
+}
+
+function evictLeastRecentlyUsed(root, maxBytes, newestEntry) {
+  const entries = cacheEntries(root);
+  let totalBytes = entries.reduce((sum, { bytes }) => sum + bytes, 0);
+  const evictable = entries
+    .filter(({ entry }) => entry !== newestEntry && !fs.existsSync(path.join(entry, "build.lock")))
+    .sort((left, right) => left.lastUsedMs - right.lastUsedMs);
+  const evicted = [];
+  for (const { entry, bytes } of evictable) {
+    if (totalBytes <= maxBytes) break;
+    fs.rmSync(entry, { recursive: true, force: true });
+    removeEmptyParents(entry, root);
+    totalBytes -= bytes;
+    evicted.push(entry);
+  }
+  return evicted;
+}
+
+function maxCacheGb(options) {
+  return Number(options.maxCacheGb ?? process.env.SIM_FLEET_NATIVE_CACHE_MAX_GB ?? DEFAULT_MAX_CACHE_GB);
 }
 
 function processAlive(pid) {
@@ -139,6 +229,7 @@ async function uploadBuildCache(context, options = {}) {
         {
           appDirectory: appName,
           createdAt: new Date().toISOString(),
+          bytes: diskBytes(finalPath),
           sourceProject: context.projectRoot,
         },
         null,
@@ -149,6 +240,8 @@ async function uploadBuildCache(context, options = {}) {
     fs.rmSync(temporaryPath, { recursive: true, force: true });
     fs.rmSync(lockPath, { force: true });
   }
+  const capGb = maxCacheGb(options);
+  if (capGb > 0) evictLeastRecentlyUsed(cacheRoot(context, options), capGb * GIGABYTE, entry);
 }
 
 function releaseBuildCache(context, options = {}) {
