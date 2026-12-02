@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import type { Socket } from "bun";
 import { ANDROID_BUTTON_KEYCODES, W3C_KEYCODES, requireSerial, type AndroidButton } from "./android";
+import { ScrcpyVideoParser } from "./scrcpy-video";
 import { run } from "./system";
 
 /**
@@ -15,9 +16,6 @@ import { run } from "./system";
  * config and a key frame.
  */
 
-const PACKET_FLAG_CONFIG = 1n << 63n;
-const PACKET_FLAG_KEY_FRAME = 1n << 62n;
-const DEVICE_NAME_LENGTH = 64;
 const POINTER_ID_GENERIC_FINGER = -2n;
 const IDLE_CLOSE_MS = 5_000;
 
@@ -58,52 +56,6 @@ async function findScrcpy(): Promise<Scrcpy | null> {
 
 export async function androidStreamAvailable(): Promise<boolean> {
   return (await findScrcpy()) !== null;
-}
-
-/** Accumulates socket chunks and hands out exact-length reads. */
-class ByteQueue {
-  private chunks: Uint8Array[] = [];
-  private length = 0;
-
-  push(chunk: Uint8Array) {
-    this.chunks.push(chunk);
-    this.length += chunk.length;
-  }
-
-  get size() {
-    return this.length;
-  }
-
-  peek(count: number): Uint8Array | null {
-    if (this.length < count) return null;
-    const out = new Uint8Array(count);
-    let offset = 0;
-    for (const chunk of this.chunks) {
-      const take = Math.min(chunk.length, count - offset);
-      out.set(chunk.subarray(0, take), offset);
-      offset += take;
-      if (offset === count) break;
-    }
-    return out;
-  }
-
-  take(count: number): Uint8Array | null {
-    const out = this.peek(count);
-    if (!out) return null;
-    let remaining = count;
-    while (remaining > 0) {
-      const head = this.chunks[0]!;
-      if (head.length <= remaining) {
-        this.chunks.shift();
-        remaining -= head.length;
-      } else {
-        this.chunks[0] = head.subarray(remaining);
-        remaining = 0;
-      }
-    }
-    this.length -= count;
-    return out;
-  }
 }
 
 type ViewerMessage =
@@ -182,8 +134,7 @@ class ScrcpySession {
   private process: ReturnType<typeof Bun.spawn> | null = null;
   private video: Socket<undefined> | null = null;
   private control: Socket<undefined> | null = null;
-  private videoQueue = new ByteQueue();
-  private stage: "dummy" | "name" | "codec" | "frames" = "dummy";
+  private videoParser: ScrcpyVideoParser | null = null;
   private config: Uint8Array | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
@@ -198,6 +149,7 @@ class ScrcpySession {
   ) {}
 
   async connect(scrcpy: Scrcpy, remoteJar: string, scid: string) {
+    this.videoParser = new ScrcpyVideoParser(scrcpy.version);
     this.process = Bun.spawn(
       [
         this.adbPath,
@@ -263,8 +215,7 @@ class ScrcpySession {
               settled = true;
               resolve(socket);
             }
-            this.videoQueue.push(new Uint8Array(chunk));
-            this.pumpVideo();
+            this.receiveVideo(new Uint8Array(chunk));
           },
           close: () => {
             if (!settled) {
@@ -290,38 +241,18 @@ class ScrcpySession {
     });
   }
 
-  private pumpVideo() {
-    for (;;) {
-      if (this.stage === "dummy") {
-        if (!this.videoQueue.take(1)) return;
-        this.stage = "name";
-      } else if (this.stage === "name") {
-        const name = this.videoQueue.take(DEVICE_NAME_LENGTH);
-        if (!name) return;
-        this.meta = { width: 0, height: 0, name: new TextDecoder().decode(name).replace(/\0.*$/s, "") };
-        this.stage = "codec";
-      } else if (this.stage === "codec") {
-        const codec = this.videoQueue.take(12);
-        if (!codec) return;
-        const view = new DataView(codec.buffer);
-        this.meta = { ...this.meta!, width: view.getUint32(4), height: view.getUint32(8) };
+  private receiveVideo(chunk: Uint8Array) {
+    for (const event of this.videoParser!.push(chunk)) {
+      if (event.kind === "device") {
+        this.meta = { width: 0, height: 0, name: event.name };
+      } else if (event.kind === "size") {
+        this.meta = { ...this.meta!, width: event.width, height: event.height };
         this.broadcast(JSON.stringify({ type: "meta", ...this.meta }));
-        this.stage = "frames";
       } else {
-        const header = this.videoQueue.peek(12);
-        if (!header) return;
-        const view = new DataView(header.buffer);
-        const size = view.getUint32(8);
-        if (this.videoQueue.size < 12 + size) return;
-        this.videoQueue.take(12);
-        const payload = this.videoQueue.take(size)!;
-        const ptsAndFlags = view.getBigUint64(0);
-        const isConfig = (ptsAndFlags & PACKET_FLAG_CONFIG) !== 0n;
-        const isKey = (ptsAndFlags & PACKET_FLAG_KEY_FRAME) !== 0n;
-        if (isConfig) this.config = payload;
-        const packet = new Uint8Array(1 + payload.length);
-        packet[0] = (isConfig ? 1 : 0) | (isKey ? 2 : 0);
-        packet.set(payload, 1);
+        if (event.isConfig) this.config = event.payload;
+        const packet = new Uint8Array(1 + event.payload.length);
+        packet[0] = (event.isConfig ? 1 : 0) | (event.isKeyFrame ? 2 : 0);
+        packet.set(event.payload, 1);
         this.broadcast(packet);
       }
     }
