@@ -6,7 +6,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 const provider = require("../src/local-build-cache.cjs") as {
   calculateFingerprintHash: (context: CacheContext, options?: CacheOptions) => Promise<string>;
-  resolveBuildCache: (context: CacheContext, options: CacheOptions) => Promise<string | null>;
+  resolveBuildCache: (
+    context: CacheContext,
+    options: CacheOptions & { rebuild?: boolean },
+  ) => Promise<string | null>;
   uploadBuildCache: (context: CacheContext, options: CacheOptions) => Promise<void>;
   _testing: {
     entryDirectory: (context: CacheContext, options: CacheOptions) => string;
@@ -488,5 +491,36 @@ describe("native fingerprint inputs", () => {
     writeFile(root, "Gemfile.lock", "cocoapods (1.16.2)\n");
 
     expect(await fingerprint(root, cache)).not.toBe(before);
+  });
+});
+
+describe("forced native rebuilds", () => {
+  test("a rebuild claims the build lock while an artifact exists, and its upload replaces the artifact", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "fleet-cache-force-test-"));
+    temporaryRoots.push(root);
+    const context = {
+      platform: "ios",
+      fingerprintHash: "forced",
+      projectRoot: "/project",
+      runOptions: { configuration: "Debug" },
+    };
+    const publish = async (binary: string) => {
+      const sourceApp = path.join(root, "source", binary, "Example.app");
+      fs.mkdirSync(sourceApp, { recursive: true });
+      fs.writeFileSync(path.join(sourceApp, "Example"), binary);
+      await provider.uploadBuildCache({ ...context, buildPath: sourceApp }, { cacheDirectory: root });
+    };
+    await publish("old");
+    const entry = provider._testing.entryDirectory(context, { cacheDirectory: root });
+
+    const claimed = await provider.resolveBuildCache(context, { cacheDirectory: root, rebuild: true });
+    const lockHeld = fs.existsSync(path.join(entry, "build.lock"));
+    await publish("new");
+    const hit = await provider.resolveBuildCache(context, { cacheDirectory: root });
+
+    expect(claimed).toBeNull();
+    expect(lockHeld).toBe(true);
+    expect(fs.readFileSync(path.join(hit!, "Example"), "utf8")).toBe("new");
+    expect(fs.existsSync(path.join(entry, "build.lock"))).toBe(false);
   });
 });

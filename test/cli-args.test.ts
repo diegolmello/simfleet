@@ -6,6 +6,7 @@ import {
   parseLaneSwitchArgs,
   parseLaneTargetArgs,
   parseLaneUpArgs,
+  parseNativeEnsureArgs,
   usageFor,
 } from "../src/cli-args";
 
@@ -171,5 +172,40 @@ describe("lane target arguments", () => {
       url: "/room/general",
     });
     expect(() => parseLaneTargetArgs("open-url", [])).toThrow(new UsageError("lane open-url needs a url or path"));
+  });
+});
+
+describe("native ensure arguments", () => {
+  test("take the worktree, device and mode, without forcing by default", () => {
+    expect(parseNativeEnsureArgs(["/work/feature", "UDID-1", "debug"])).toEqual({
+      worktreePath: "/work/feature",
+      deviceId: "UDID-1",
+      mode: "debug",
+      force: false,
+    });
+  });
+
+  test("take --force anywhere on the line", () => {
+    for (const argumentList of [
+      ["--force", "/work/feature", "UDID-1", "debug"],
+      ["/work/feature", "--force", "UDID-1", "debug"],
+      ["/work/feature", "UDID-1", "debug", "--force"],
+    ]) {
+      expect(parseNativeEnsureArgs(argumentList)).toEqual({
+        worktreePath: "/work/feature",
+        deviceId: "UDID-1",
+        mode: "debug",
+        force: true,
+      });
+    }
+  });
+
+  test("reject a missing argument, a bad mode, an unknown flag and extra arguments", () => {
+    expect(() => parseNativeEnsureArgs(["/work/feature", "UDID-1"])).toThrow(UsageError);
+    expect(() => parseNativeEnsureArgs(["/work/feature", "UDID-1", "profile"])).toThrow("debug or release");
+    expect(() => parseNativeEnsureArgs(["/work/feature", "UDID-1", "debug", "--clean"])).toThrow(
+      "does not take --clean",
+    );
+    expect(() => parseNativeEnsureArgs(["/work/feature", "UDID-1", "debug", "extra"])).toThrow(UsageError);
   });
 });

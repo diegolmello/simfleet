@@ -148,6 +148,11 @@ the Metro bundling error, "Metro exited", or a timeout.
 
 - Build natively only through `native plan` / `native ensure <abs-worktree> <deviceId|serial> debug`,
   then `lane launch`. The lane's `deviceId` (iOS) or `serial` (Android) picks the platform.
+- The native fingerprint covers `ios/` or `android/` (tracked and untracked, minus ignored files),
+  root manifests and lockfiles, `patches/`, and the native folders and podspecs of every package.json
+  dependency, workspace packages included. JS never changes it. If `native ensure` still reuses a
+  build you know is stale, add `--force`: it rebuilds, replaces the cached build, and reports
+  `cacheOutcome: "forced"`.
 - iOS: Expo projects are prebuilt first; `framework: "react-native"` projects build the checked-in
   `ios/` as is, run CocoaPods only when `Pods/Manifest.lock` differs from `Podfile.lock`, and use the
   scheme named after the app project (override with `nativeShells.<mode>.xcodeScheme`).

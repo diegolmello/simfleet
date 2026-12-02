@@ -1829,7 +1829,9 @@ const server = Bun.serve<ControlSocketData>({
           startedAt: new Date().toISOString(),
         };
         nativeEnsureJobs.set(id, job);
-        void ensureNativeShell(input.worktreePath, input.simulatorUdid, input.mode).then(
+        void ensureNativeShell(input.worktreePath, input.simulatorUdid, input.mode, {
+          force: input.force === true,
+        }).then(
           (result) => {
             job.status = "complete";
             job.result = result;

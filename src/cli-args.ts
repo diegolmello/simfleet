@@ -83,6 +83,28 @@ export function parseLaneEnvArgs(rest: string[], cwd: string): LaneEnvArgs {
   };
 }
 
+export type NativeEnsureArgs = {
+  worktreePath: string;
+  deviceId: string;
+  mode: "debug" | "release";
+  force: boolean;
+};
+
+export function parseNativeEnsureArgs(rest: string[]): NativeEnsureArgs {
+  const flags = rest.filter((argument) => argument.startsWith("--"));
+  const unknown = flags.filter((flag) => flag !== "--force");
+  if (unknown.length) throw new UsageError(`native ensure does not take ${unknown.join(" ")}`);
+  const positional = rest.filter((argument) => !argument.startsWith("--"));
+  const [worktreePath, deviceId, mode] = positional;
+  if (!worktreePath || !deviceId || !mode || positional.length > 3) {
+    throw new UsageError("native ensure takes <worktreePath> <udid|serial> <debug|release> [--force]");
+  }
+  if (mode !== "debug" && mode !== "release") {
+    throw new UsageError(`native ensure takes debug or release, got ${mode}`);
+  }
+  return { worktreePath, deviceId, mode, force: flags.includes("--force") };
+}
+
 const HELP_WORDS = ["help", "--help", "-h"];
 const TEXT_INPUT_COMMANDS = ["type"];
 

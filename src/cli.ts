@@ -9,6 +9,7 @@ import {
   parseLaneSwitchArgs,
   parseLaneTargetArgs,
   parseLaneUpArgs,
+  parseNativeEnsureArgs,
   usageFor,
   type LaneTargetArgs,
 } from "./cli-args";
@@ -79,7 +80,9 @@ function usage(): never {
   simfleet emu dev-menu <avd>
   simfleet worktree create <name> <branch> [startPoint]
   simfleet native plan <worktreePath> <debug|release> [udid|serial]
-  simfleet native ensure <worktreePath> <udid|serial> <debug|release>
+  simfleet native ensure <worktreePath> <udid|serial> <debug|release> [--force]
+                                      reuse the cached build for the native fingerprint or build it, then
+                                      install; --force rebuilds and replaces the cached build
   simfleet sim list
   simfleet sim <boot|slim|restore|shutdown|open> <udid>   (boot is slim; --stock opts out)
   simfleet sim ui <udid> [x y]
@@ -434,12 +437,12 @@ async function main(): Promise<unknown> {
       return request(`/api/v1/native-builds/plan?${query}`);
     }
     if (command === "ensure") {
-      const [worktreePath, simulatorUdid, mode] = rest;
-      if (!worktreePath || !simulatorUdid || !mode) usage();
+      const { worktreePath, deviceId, mode, force } = parseNativeEnsureArgs(rest);
       const started = (await post("/api/v1/native-builds/ensure", {
         worktreePath,
-        simulatorUdid,
+        simulatorUdid: deviceId,
         mode,
+        force,
       })) as { job?: { id?: string; status?: string; error?: string; result?: unknown } };
       const id = started.job?.id;
       if (!id) return started;

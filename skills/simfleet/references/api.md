@@ -23,7 +23,8 @@ Mutations return a non-2xx response with `{ "error": "..." }` when rejected.
   fingerprint, cache hit/miss, artifact, installation state, Google services file, and whether its
   installed app identifier is declared in the project's `nativeAuth` allowlist, without building.
 - `POST /api/v1/native-builds/ensure` with `worktreePath`, `simulatorUdid`, and `mode` starts an
-  asynchronous, single-flight build/install job. Poll the returned job URL through
+  asynchronous, single-flight build/install job. `force: true` skips the cached build, rebuilds, and
+  replaces it; the result's `cacheOutcome` is then `"forced"`. Poll the returned job URL through
   `GET /api/v1/native-builds/jobs/{jobId}`. It returns 507 without starting when a volume the build
   writes to (worktree, temp directory, Xcode DerivedData, fleet state) has less than
   `SIM_FLEET_MIN_FREE_GB` free (default 15); `POST /api/v1/lanes/acquire` applies the same floor.

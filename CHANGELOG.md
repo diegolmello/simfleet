@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `simfleet native ensure ... --force` rebuilds the native shell even when the cache holds one,
+  replaces the cached build, and reports `cacheOutcome: "forced"` (`force: true` on
+  `POST /api/v1/native-builds/ensure`).
 - `simfleet lane up --export` prints one `export SIMFLEET_LANE_ID=... SIMFLEET_DEVICE_ID=...
   RCT_METRO_PORT=... SIMFLEET_APP_ID=... AGENT_DEVICE_STATE_DIR=...` line (plus the agent-device
   platform and UDID or serial) instead of JSON, for `eval`. `simfleet lane env [--worktree <path>]

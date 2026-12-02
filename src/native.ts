@@ -19,7 +19,10 @@ import { run } from "./system";
 const require = createRequire(import.meta.url);
 const provider = require("./local-build-cache.cjs") as {
   calculateFingerprintHash: (context: NativeContext) => Promise<string>;
-  resolveBuildCache: (context: NativeContext) => Promise<string | null>;
+  resolveBuildCache: (
+    context: NativeContext,
+    options?: { rebuild?: boolean },
+  ) => Promise<string | null>;
   uploadBuildCache: (context: NativeContext & { buildPath: string }) => Promise<void>;
   releaseBuildCache: (context: NativeContext) => void;
   _testing: {
@@ -439,6 +442,7 @@ async function buildNativeShell(
   deviceId: string,
   mode: BuildMode,
   fingerprint: string,
+  rebuild: boolean,
 ): Promise<string> {
   const platform = platformForDevice(deviceId);
   const configuration = configurationFor(mode);
@@ -448,7 +452,7 @@ async function buildNativeShell(
     fingerprintHash: fingerprint,
     runOptions: { configuration },
   };
-  const cacheResult = await provider.resolveBuildCache(context);
+  const cacheResult = await provider.resolveBuildCache(context, { rebuild });
   if (cacheResult) return cacheResult;
   const environment = {
     ...process.env,
@@ -482,14 +486,17 @@ async function buildNativeShell(
   return artifactPath;
 }
 
+export type NativeCacheOutcome = "hit" | "built" | "waited" | "forced";
+
 export async function ensureNativeShell(
   worktreePath: string,
   deviceId: string,
   mode: BuildMode,
-): Promise<NativeBuildPlan & { cacheOutcome: "hit" | "built" | "waited" }> {
+  { force = false }: { force?: boolean } = {},
+): Promise<NativeBuildPlan & { cacheOutcome: NativeCacheOutcome }> {
   const initial = await nativeBuildPlan(worktreePath, mode, deviceId);
-  let artifactPath = initial.artifactPath;
-  let cacheOutcome: "hit" | "built" | "waited" = artifactPath ? "hit" : "built";
+  let artifactPath = force ? null : initial.artifactPath;
+  let cacheOutcome: NativeCacheOutcome = artifactPath ? "hit" : force ? "forced" : "built";
   if (!artifactPath) {
     const key = `${mode}:${initial.fingerprint}`;
     const active = buildOperations.get(key);
@@ -497,7 +504,7 @@ export async function ensureNativeShell(
       cacheOutcome = "waited";
       artifactPath = await active;
     } else {
-      const operation = buildNativeShell(worktreePath, deviceId, mode, initial.fingerprint);
+      const operation = buildNativeShell(worktreePath, deviceId, mode, initial.fingerprint, force);
       buildOperations.set(key, operation);
       try {
         artifactPath = await operation;

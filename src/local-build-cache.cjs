@@ -173,12 +173,12 @@ function processAlive(pid) {
   }
 }
 
-async function claimOrWait(entry, waitTimeoutMs) {
+async function claimOrWait(entry, waitTimeoutMs, rebuild) {
   fs.mkdirSync(entry, { recursive: true });
   const lockPath = path.join(entry, "build.lock");
   const deadline = Date.now() + waitTimeoutMs;
   for (;;) {
-    const hit = cachedApp(entry);
+    const hit = rebuild ? null : cachedApp(entry);
     if (hit) return hit;
     try {
       const handle = fs.openSync(lockPath, "wx");
@@ -207,7 +207,11 @@ async function claimOrWait(entry, waitTimeoutMs) {
 }
 
 async function resolveBuildCache(context, options = {}) {
-  return claimOrWait(entryDirectory(context, options), options.waitTimeoutMs || 15 * 60 * 1000);
+  return claimOrWait(
+    entryDirectory(context, options),
+    options.waitTimeoutMs || 15 * 60 * 1000,
+    options.rebuild === true
+  );
 }
 
 async function uploadBuildCache(context, options = {}) {
