@@ -204,7 +204,7 @@ simfleet emu tap|swipe|type|key|button|open-url|dev-menu <avd> ...
 simfleet emu screenshot <avd> /abs/out.png
 ```
 
-When the app registers Appduct tools (`appduct_*` MCP tools, `rc-login`), read
+When the app registers Appduct tools (`appduct_*` MCP tools), read
 [`references/appduct.md`](references/appduct.md) before the first connect: sessions die on every relaunch.
 
 Android devices are addressed by AVD name (the `emulator-5554` serial only exists while running).
