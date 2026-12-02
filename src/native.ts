@@ -3,10 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
+import { androidPackageInstalled, installApk, installedApkMatches } from "./android";
 import {
   FLEET_CONFIG,
+  FRAMEWORK,
   NATIVE_SHELLS,
   PROJECT_CONFIG,
+  androidPackageFor,
   projectBundleEnv,
   type AppEnvironment,
   type BuildMode,
@@ -16,7 +19,10 @@ import { run } from "./system";
 const require = createRequire(import.meta.url);
 const provider = require("./local-build-cache.cjs") as {
   calculateFingerprintHash: (context: NativeContext) => Promise<string>;
-  resolveBuildCache: (context: NativeContext) => Promise<string | null>;
+  resolveBuildCache: (
+    context: NativeContext,
+    options?: { rebuild?: boolean },
+  ) => Promise<string | null>;
   uploadBuildCache: (context: NativeContext & { buildPath: string }) => Promise<void>;
   releaseBuildCache: (context: NativeContext) => void;
   _testing: {
@@ -26,8 +32,10 @@ const provider = require("./local-build-cache.cjs") as {
   };
 };
 
+export type NativePlatform = "ios" | "android";
+
 type NativeContext = {
-  platform: "ios";
+  platform: NativePlatform;
   projectRoot: string;
   fingerprintHash: string;
   runOptions: { configuration: "Debug" | "Release" };
@@ -35,6 +43,7 @@ type NativeContext = {
 
 export type NativeBuildPlan = {
   worktreePath: string;
+  platform: NativePlatform;
   mode: BuildMode;
   configuration: "Debug" | "Release";
   bundleId: string;
@@ -55,7 +64,18 @@ function configurationFor(mode: BuildMode): "Debug" | "Release" {
   return mode === "debug" ? "Debug" : "Release";
 }
 
-async function installedOn(
+/** Simulator UDIDs are UUIDs; anything else is an adb serial. */
+export function platformForDevice(deviceId: string): NativePlatform {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(deviceId)
+    ? "ios"
+    : "android";
+}
+
+export function nativeIdentifierFor(platform: NativePlatform, mode: BuildMode): string {
+  return platform === "ios" ? NATIVE_SHELLS[mode].bundleId : androidPackageFor(mode);
+}
+
+async function installedOnSimulator(
   simulatorUdid: string | undefined,
   bundleId: string,
 ): Promise<boolean | null> {
@@ -70,7 +90,7 @@ async function installedOn(
   return result.exitCode === 0;
 }
 
-async function installedArtifactMatches(
+async function simulatorAppMatches(
   simulatorUdid: string | undefined,
   bundleId: string,
   artifactPath: string | null,
@@ -100,14 +120,38 @@ async function installedArtifactMatches(
   return (await run("cmp", ["-s", cachedExecutable, installedExecutable])).exitCode === 0;
 }
 
+async function installedOn(
+  platform: NativePlatform,
+  deviceId: string | undefined,
+  identifier: string,
+): Promise<boolean | null> {
+  if (!deviceId) return null;
+  return platform === "ios"
+    ? installedOnSimulator(deviceId, identifier)
+    : androidPackageInstalled(deviceId, identifier);
+}
+
+async function installedArtifactMatches(
+  platform: NativePlatform,
+  deviceId: string | undefined,
+  identifier: string,
+  artifactPath: string | null,
+): Promise<boolean | null> {
+  if (!deviceId || !artifactPath) return null;
+  return platform === "ios"
+    ? simulatorAppMatches(deviceId, identifier, artifactPath)
+    : installedApkMatches(deviceId, identifier, artifactPath);
+}
+
 export async function nativeBuildPlan(
   worktreePath: string,
   mode: BuildMode,
-  simulatorUdid?: string,
+  deviceId?: string,
 ): Promise<NativeBuildPlan> {
+  const platform = deviceId ? platformForDevice(deviceId) : "ios";
   const configuration = configurationFor(mode);
   const context: NativeContext = {
-    platform: "ios",
+    platform,
     projectRoot: worktreePath,
     fingerprintHash: "pending",
     runOptions: { configuration },
@@ -116,10 +160,11 @@ export async function nativeBuildPlan(
   context.fingerprintHash = fingerprint;
   const entry = provider._testing.entryDirectory(context);
   const artifactPath = provider._testing.cachedApp(entry);
-  const bundleId = NATIVE_SHELLS[mode].bundleId;
-  const installed = await installedOn(simulatorUdid, bundleId);
+  const bundleId = nativeIdentifierFor(platform, mode);
+  const installed = await installedOn(platform, deviceId, bundleId);
   return {
     worktreePath,
+    platform,
     mode,
     configuration,
     bundleId,
@@ -133,7 +178,7 @@ export async function nativeBuildPlan(
     installed,
     installedArtifactMatches:
       installed && artifactPath
-        ? await installedArtifactMatches(simulatorUdid, bundleId, artifactPath)
+        ? await installedArtifactMatches(platform, deviceId, bundleId, artifactPath)
         : installed === false
           ? false
           : null,
@@ -141,8 +186,10 @@ export async function nativeBuildPlan(
   };
 }
 
-async function installArtifact(simulatorUdid: string, artifactPath: string): Promise<void> {
-  const result = await run("xcrun", ["simctl", "install", simulatorUdid, artifactPath]);
+async function installSimulatorApp(simulatorUdid: string, artifactPath: string): Promise<void> {
+  const result = await run("xcrun", ["simctl", "install", simulatorUdid, artifactPath], {
+    timeoutMs: 300_000,
+  });
   if (result.exitCode !== 0) {
     throw new Error(result.stderr.trim() || result.stdout.trim() || "Could not install cached app");
   }
@@ -167,22 +214,245 @@ async function runLoggedStep(
   });
 }
 
-async function buildNativeShell(
+type XcodeTarget = { workspace: string; scheme: string };
+
+function appProjectName(iosDirectory: string): string {
+  const projectName = fs
+    .readdirSync(iosDirectory)
+    .find((entry) => entry.endsWith(".xcodeproj") && !entry.startsWith("Pods"))
+    ?.replace(/\.xcodeproj$/, "");
+  if (!projectName) throw new Error(`Could not find the iOS app project in ${iosDirectory}`);
+  return projectName;
+}
+
+function sharedSchemes(iosDirectory: string, projectName: string): string[] {
+  const schemeDirectory = path.join(
+    iosDirectory,
+    `${projectName}.xcodeproj`,
+    "xcshareddata",
+    "xcschemes",
+  );
+  if (!fs.existsSync(schemeDirectory)) return [];
+  return fs
+    .readdirSync(schemeDirectory)
+    .filter((entry) => entry.endsWith(".xcscheme"))
+    .map((entry) => entry.replace(/\.xcscheme$/, ""));
+}
+
+async function prepareExpoProject(
+  worktreePath: string,
+  environment: NodeJS.ProcessEnv,
+  log: number,
+  logPath: string,
+): Promise<XcodeTarget> {
+  const expo = path.join(worktreePath, "node_modules", ".bin", "expo");
+  if (!fs.existsSync(expo)) throw new Error(`Expo CLI is missing in ${worktreePath}/node_modules`);
+  // A native cache miss must regenerate the managed iOS project and run the
+  // config-plugin/post-install pipeline. Cache hits skip all three steps.
+  const prebuildExitCode = await runLoggedStep(
+    expo,
+    ["prebuild", "--platform", "ios", "--no-install"],
+    worktreePath,
+    environment,
+    log,
+  );
+  if (prebuildExitCode !== 0) {
+    throw new Error(`iOS prebuild failed with exit ${prebuildExitCode}; see ${logPath}`);
+  }
+  const iosDirectory = path.join(worktreePath, "ios");
+  const podsExitCode = await runLoggedStep("pod", ["install"], iosDirectory, environment, log);
+  if (podsExitCode !== 0) {
+    throw new Error(`CocoaPods install failed with exit ${podsExitCode}; see ${logPath}`);
+  }
+  const projectName = appProjectName(iosDirectory);
+  const workspace = path.join(iosDirectory, `${projectName}.xcworkspace`);
+  const [scheme] = sharedSchemes(iosDirectory, projectName);
+  if (!scheme || !fs.existsSync(workspace)) {
+    throw new Error(`Could not resolve the generated iOS workspace and scheme in ${iosDirectory}`);
+  }
+  return { workspace, scheme };
+}
+
+function podsInSync(iosDirectory: string): boolean {
+  const lockfile = path.join(iosDirectory, "Podfile.lock");
+  const manifest = path.join(iosDirectory, "Pods", "Manifest.lock");
+  return (
+    fs.existsSync(lockfile) &&
+    fs.existsSync(manifest) &&
+    fs.readFileSync(lockfile).equals(fs.readFileSync(manifest))
+  );
+}
+
+async function ensureGemsInstalled(
+  worktreePath: string,
+  environment: NodeJS.ProcessEnv,
+  log: number,
+  logPath: string,
+): Promise<void> {
+  if ((await runLoggedStep("bundle", ["check"], worktreePath, environment, log)) === 0) return;
+  const installExitCode = await runLoggedStep("bundle", ["install"], worktreePath, environment, log);
+  if (installExitCode !== 0) {
+    throw new Error(`bundle install failed with exit ${installExitCode}; see ${logPath}`);
+  }
+}
+
+/** Bare React Native projects own their ios/ directory, so it is built as checked in. */
+async function prepareBareProject(
+  worktreePath: string,
+  mode: BuildMode,
+  environment: NodeJS.ProcessEnv,
+  log: number,
+  logPath: string,
+): Promise<XcodeTarget> {
+  const iosDirectory = path.join(worktreePath, "ios");
+  if (!podsInSync(iosDirectory)) {
+    const usesBundler = fs.existsSync(path.join(worktreePath, "Gemfile"));
+    if (usesBundler) await ensureGemsInstalled(worktreePath, environment, log, logPath);
+    const [executable, args] = usesBundler
+      ? ["bundle", ["exec", "pod", "install", "--project-directory=ios"]]
+      : ["pod", ["install", "--project-directory=ios"]];
+    const podsExitCode = await runLoggedStep(executable, args, worktreePath, environment, log);
+    if (podsExitCode !== 0) {
+      throw new Error(`CocoaPods install failed with exit ${podsExitCode}; see ${logPath}`);
+    }
+  }
+  const projectName = appProjectName(iosDirectory);
+  const workspace = path.join(iosDirectory, `${projectName}.xcworkspace`);
+  const scheme = NATIVE_SHELLS[mode].xcodeScheme ?? projectName;
+  if (!fs.existsSync(workspace)) throw new Error(`iOS workspace is missing: ${workspace}`);
+  if (!sharedSchemes(iosDirectory, projectName).includes(scheme)) {
+    throw new Error(
+      `Shared scheme "${scheme}" not found in ${projectName}.xcodeproj; set nativeShells.${mode}.xcodeScheme`,
+    );
+  }
+  return { workspace, scheme };
+}
+
+async function buildIosArtifact(
   worktreePath: string,
   simulatorUdid: string,
   mode: BuildMode,
-  fingerprint: string,
+  environment: NodeJS.ProcessEnv,
+  log: number,
+  logPath: string,
 ): Promise<string> {
-  const expo = path.join(worktreePath, "node_modules", ".bin", "expo");
-  if (!fs.existsSync(expo)) throw new Error(`Expo CLI is missing in ${worktreePath}/node_modules`);
+  const configuration = configurationFor(mode);
+  const { workspace, scheme } =
+    FRAMEWORK === "react-native"
+      ? await prepareBareProject(worktreePath, mode, environment, log, logPath)
+      : await prepareExpoProject(worktreePath, environment, log, logPath);
+  const xcodeArgs = [
+    "-workspace",
+    workspace,
+    "-scheme",
+    scheme,
+    "-configuration",
+    configuration,
+    "-destination",
+    `id=${simulatorUdid}`,
+    "ONLY_ACTIVE_ARCH=YES",
+    `ARCHS=${process.arch === "arm64" ? "arm64" : "x86_64"}`,
+  ];
+  const buildExitCode = await runLoggedStep(
+    "xcodebuild",
+    [...xcodeArgs, "build"],
+    worktreePath,
+    environment,
+    log,
+  );
+  if (buildExitCode !== 0) {
+    throw new Error(
+      `${configuration} native build failed with exit ${buildExitCode}; see ${logPath}`,
+    );
+  }
+  const settingsResult = await run("xcodebuild", [...xcodeArgs, "-showBuildSettings", "-json"], {
+    cwd: worktreePath,
+    env: environment,
+    timeoutMs: 30_000,
+  });
+  if (settingsResult.exitCode !== 0) {
+    throw new Error(`Could not resolve the built app path; see ${logPath}`);
+  }
+  const settings = JSON.parse(settingsResult.stdout) as Array<{
+    buildSettings?: Record<string, string>;
+  }>;
+  const appTargets = settings.filter(({ buildSettings }) =>
+    (buildSettings?.FULL_PRODUCT_NAME || "").endsWith(".app"),
+  );
+  const appSettings = (
+    appTargets.find(
+      ({ buildSettings }) =>
+        buildSettings?.PRODUCT_BUNDLE_IDENTIFIER === NATIVE_SHELLS[mode].bundleId,
+    ) ?? appTargets[0]
+  )?.buildSettings;
+  const buildPath = appSettings
+    ? path.join(appSettings.TARGET_BUILD_DIR, appSettings.FULL_PRODUCT_NAME)
+    : null;
+  if (!buildPath || !fs.existsSync(buildPath)) {
+    throw new Error(`xcodebuild succeeded but its .app product was not found; see ${logPath}`);
+  }
+  return buildPath;
+}
+
+function androidArchitecture(): string {
+  return process.arch === "arm64" ? "arm64-v8a" : "x86_64";
+}
+
+function builtApk(outputDirectory: string, logPath: string): string {
+  const apks = fs.existsSync(outputDirectory)
+    ? fs.readdirSync(outputDirectory).filter((entry) => entry.endsWith(".apk"))
+    : [];
+  const apk =
+    apks.length === 1
+      ? apks[0]
+      : apks.find((entry) => entry.includes(androidArchitecture())) ??
+        apks.find((entry) => entry.includes("universal"));
+  if (!apk) throw new Error(`Gradle succeeded but no single .apk was found in ${outputDirectory}; see ${logPath}`);
+  return path.join(outputDirectory, apk);
+}
+
+/** Bare React Native projects own their android/ directory, so it is built as checked in. */
+async function buildAndroidArtifact(
+  worktreePath: string,
+  mode: BuildMode,
+  environment: NodeJS.ProcessEnv,
+  log: number,
+  logPath: string,
+): Promise<string> {
+  if (FRAMEWORK !== "react-native") {
+    throw new Error('Android native builds need framework "react-native" in .sim-fleet/project.json');
+  }
+  const androidDirectory = path.join(worktreePath, "android");
+  const variant = mode === "debug" ? "Debug" : "Release";
+  const buildExitCode = await runLoggedStep(
+    path.join(androidDirectory, "gradlew"),
+    [`:app:assemble${variant}`, `-PreactNativeArchitectures=${androidArchitecture()}`],
+    androidDirectory,
+    environment,
+    log,
+  );
+  if (buildExitCode !== 0) {
+    throw new Error(`Android ${variant} build failed with exit ${buildExitCode}; see ${logPath}`);
+  }
+  return builtApk(path.join(androidDirectory, "app", "build", "outputs", "apk", mode), logPath);
+}
+
+async function buildNativeShell(
+  worktreePath: string,
+  deviceId: string,
+  mode: BuildMode,
+  fingerprint: string,
+  rebuild: boolean,
+): Promise<string> {
+  const platform = platformForDevice(deviceId);
   const configuration = configurationFor(mode);
   const context: NativeContext = {
-    platform: "ios",
+    platform,
     projectRoot: worktreePath,
     fingerprintHash: fingerprint,
     runOptions: { configuration },
   };
-  const cacheResult = await provider.resolveBuildCache(context);
+  const cacheResult = await provider.resolveBuildCache(context, { rebuild });
   if (cacheResult) return cacheResult;
   const environment = {
     ...process.env,
@@ -196,95 +466,10 @@ async function buildNativeShell(
   const logPath = path.join(logsDirectory, `${mode}-${Date.now().toString(36)}.log`);
   const log = fs.openSync(logPath, "a");
   try {
-    // A native cache miss must regenerate the managed iOS project and run the
-    // config-plugin/post-install pipeline. Cache hits skip all three steps.
-    const prebuildExitCode = await runLoggedStep(
-      expo,
-      ["prebuild", "--platform", "ios", "--no-install"],
-      worktreePath,
-      environment,
-      log,
-    );
-    if (prebuildExitCode !== 0) {
-      throw new Error(`iOS prebuild failed with exit ${prebuildExitCode}; see ${logPath}`);
-    }
-    const podsExitCode = await runLoggedStep(
-      "pod",
-      ["install"],
-      path.join(worktreePath, "ios"),
-      environment,
-      log,
-    );
-    if (podsExitCode !== 0) {
-      throw new Error(`CocoaPods install failed with exit ${podsExitCode}; see ${logPath}`);
-    }
-    const iosDirectory = path.join(worktreePath, "ios");
-    const projectName = fs
-      .readdirSync(iosDirectory)
-      .find((entry) => entry.endsWith(".xcodeproj") && !entry.startsWith("Pods"))
-      ?.replace(/\.xcodeproj$/, "");
-    if (!projectName)
-      throw new Error(`Could not find the generated iOS app project in ${iosDirectory}`);
-    const workspace = path.join(iosDirectory, `${projectName}.xcworkspace`);
-    const schemeDirectory = path.join(
-      iosDirectory,
-      `${projectName}.xcodeproj`,
-      "xcshareddata",
-      "xcschemes",
-    );
-    const scheme = fs
-      .readdirSync(schemeDirectory)
-      .find((entry) => entry.endsWith(".xcscheme"))
-      ?.replace(/\.xcscheme$/, "");
-    if (!scheme || !fs.existsSync(workspace)) {
-      throw new Error(
-        `Could not resolve the generated iOS workspace and scheme in ${iosDirectory}`,
-      );
-    }
-    const xcodeArgs = [
-      "-workspace",
-      workspace,
-      "-scheme",
-      scheme,
-      "-configuration",
-      configuration,
-      "-destination",
-      `id=${simulatorUdid}`,
-      "ONLY_ACTIVE_ARCH=YES",
-      `ARCHS=${process.arch === "arm64" ? "arm64" : "x86_64"}`,
-    ];
-    const buildExitCode = await runLoggedStep(
-      "xcodebuild",
-      [...xcodeArgs, "build"],
-      worktreePath,
-      environment,
-      log,
-    );
-    if (buildExitCode !== 0) {
-      throw new Error(
-        `${configuration} native build failed with exit ${buildExitCode}; see ${logPath}`,
-      );
-    }
-    const settingsResult = await run("xcodebuild", [...xcodeArgs, "-showBuildSettings", "-json"], {
-      cwd: worktreePath,
-      env: environment,
-      timeoutMs: 30_000,
-    });
-    if (settingsResult.exitCode !== 0) {
-      throw new Error(`Could not resolve the built app path; see ${logPath}`);
-    }
-    const settings = JSON.parse(settingsResult.stdout) as Array<{
-      buildSettings?: Record<string, string>;
-    }>;
-    const appSettings = settings.find(({ buildSettings }) =>
-      (buildSettings?.FULL_PRODUCT_NAME || "").endsWith(".app"),
-    )?.buildSettings;
-    const buildPath = appSettings
-      ? path.join(appSettings.TARGET_BUILD_DIR, appSettings.FULL_PRODUCT_NAME)
-      : null;
-    if (!buildPath || !fs.existsSync(buildPath)) {
-      throw new Error(`xcodebuild succeeded but its .app product was not found; see ${logPath}`);
-    }
+    const buildPath =
+      platform === "ios"
+        ? await buildIosArtifact(worktreePath, deviceId, mode, environment, log, logPath)
+        : await buildAndroidArtifact(worktreePath, mode, environment, log, logPath);
     await provider.uploadBuildCache({ ...context, buildPath });
   } catch (error) {
     provider.releaseBuildCache(context);
@@ -292,23 +477,26 @@ async function buildNativeShell(
   } finally {
     fs.closeSync(log);
   }
-  const plan = await nativeBuildPlan(worktreePath, mode, simulatorUdid);
-  if (!plan.artifactPath) {
+  const artifactPath = provider._testing.cachedApp(provider._testing.entryDirectory(context));
+  if (!artifactPath) {
     throw new Error(
       "Native build completed but the build cache provider did not publish an artifact",
     );
   }
-  return plan.artifactPath;
+  return artifactPath;
 }
+
+export type NativeCacheOutcome = "hit" | "built" | "waited" | "forced";
 
 export async function ensureNativeShell(
   worktreePath: string,
-  simulatorUdid: string,
+  deviceId: string,
   mode: BuildMode,
-): Promise<NativeBuildPlan & { cacheOutcome: "hit" | "built" | "waited" }> {
-  const initial = await nativeBuildPlan(worktreePath, mode, simulatorUdid);
-  let artifactPath = initial.artifactPath;
-  let cacheOutcome: "hit" | "built" | "waited" = artifactPath ? "hit" : "built";
+  { force = false }: { force?: boolean } = {},
+): Promise<NativeBuildPlan & { cacheOutcome: NativeCacheOutcome }> {
+  const initial = await nativeBuildPlan(worktreePath, mode, deviceId);
+  let artifactPath = force ? null : initial.artifactPath;
+  let cacheOutcome: NativeCacheOutcome = artifactPath ? "hit" : force ? "forced" : "built";
   if (!artifactPath) {
     const key = `${mode}:${initial.fingerprint}`;
     const active = buildOperations.get(key);
@@ -316,7 +504,7 @@ export async function ensureNativeShell(
       cacheOutcome = "waited";
       artifactPath = await active;
     } else {
-      const operation = buildNativeShell(worktreePath, simulatorUdid, mode, initial.fingerprint);
+      const operation = buildNativeShell(worktreePath, deviceId, mode, initial.fingerprint, force);
       buildOperations.set(key, operation);
       try {
         artifactPath = await operation;
@@ -325,11 +513,12 @@ export async function ensureNativeShell(
       }
     }
   }
-  if (!(await installedArtifactMatches(simulatorUdid, initial.bundleId, artifactPath))) {
-    await installArtifact(simulatorUdid, artifactPath);
+  if (!(await installedArtifactMatches(initial.platform, deviceId, initial.bundleId, artifactPath))) {
+    if (initial.platform === "ios") await installSimulatorApp(deviceId, artifactPath);
+    else await installApk(deviceId, initial.bundleId, artifactPath);
   }
   return {
-    ...(await nativeBuildPlan(worktreePath, mode, simulatorUdid)),
+    ...(await nativeBuildPlan(worktreePath, mode, deviceId)),
     cacheOutcome,
   };
 }
@@ -416,7 +605,7 @@ export async function createRebundledRelease(
         String(FLEET_CONFIG.metroMaxWorkers),
         "--bytecode",
       ],
-      { cwd: worktreePath, env: releaseEnvironment },
+      { cwd: worktreePath, env: releaseEnvironment, timeoutMs: 900_000 },
     );
     if (bundleResult.exitCode !== 0 || !fs.existsSync(bundlePath)) {
       throw new Error(
@@ -428,7 +617,7 @@ export async function createRebundledRelease(
     if (signResult.exitCode !== 0) {
       throw new Error(signResult.stderr.trim() || "Could not sign rebundled simulator app");
     }
-    await installArtifact(simulatorUdid, destination);
+    await installSimulatorApp(simulatorUdid, destination);
     const launchResult = await run("xcrun", [
       "simctl",
       "launch",

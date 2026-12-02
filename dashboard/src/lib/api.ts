@@ -19,6 +19,7 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
       cache: "no-store",
       ...init,
       headers: {
+        "x-simfleet-operator": "dashboard",
         ...(init.body ? { "content-type": "application/json" } : {}),
         ...(init.headers || {}),
       },

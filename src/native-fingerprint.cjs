@@ -11,12 +11,18 @@ const DEFAULT_ROOT_FILES = [
   "package-lock.json",
   "yarn.lock",
   "pnpm-lock.yaml",
+  "Gemfile.lock",
   "react-native.config.js",
   "google-services.json",
   ".sim-fleet/project.json",
 ];
 const DEFAULT_SOURCE_DIRECTORIES = ["plugins", "patches", "firebase"];
 const PROJECT_CONFIG_FILE = ".sim-fleet/project.json";
+const BUILD_OUTPUT_DIRECTORIES = ["build", "Pods", ".gradle", ".cxx", "node_modules"];
+const DEPENDENCY_NATIVE_DIRECTORIES = ["ios", "android", "cpp", "common", "apple"];
+const REACT_NATIVE_NATIVE_DIRECTORIES = ["React", "ReactCommon", "ReactAndroid", "ReactApple", "Libraries"];
+const JAVASCRIPT_EXTENSIONS = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".flow", ".map", ".md"]);
+const MEMO_ENTRY_LIMIT = 100_000;
 
 function readProjectConfig(projectRoot) {
   try {
@@ -46,36 +52,44 @@ function xcodeIdentity() {
   }
 }
 
-function trackedPlatformFiles(projectRoot, platform) {
+function platformFiles(projectRoot, platform) {
   const directory = platform === "ios" ? "ios" : "android";
   try {
-    return execFileSync("git", ["-C", projectRoot, "ls-files", directory], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    })
-      .split("\n")
+    return execFileSync(
+      "git",
+      ["-C", projectRoot, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", directory],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
+    )
+      .split("\0")
       .filter(Boolean);
   } catch {
-    return [];
+    return walkFiles(projectRoot, directory);
   }
 }
 
+function isFile(absolute) {
+  return fs.statSync(absolute, { throwIfNoEntry: false })?.isFile() ?? false;
+}
+
 function walkFiles(root, relativeDirectory) {
-  const absoluteDirectory = path.join(root, relativeDirectory);
-  if (!fs.existsSync(absoluteDirectory)) return [];
   const files = [];
-  const visit = (absolute, relative) => {
-    const stat = fs.statSync(absolute);
-    if (stat.isDirectory()) {
-      for (const entry of fs.readdirSync(absolute).sort()) {
-        if (["build", "Pods", ".gradle", ".cxx", "node_modules"].includes(entry)) continue;
-        visit(path.join(absolute, entry), path.join(relative, entry));
+  const visit = (relative) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(path.join(root, relative), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries.sort((left, right) => (left.name < right.name ? -1 : 1))) {
+      const child = path.join(relative, entry.name);
+      if (entry.isDirectory()) {
+        if (!BUILD_OUTPUT_DIRECTORIES.includes(entry.name)) visit(child);
+      } else if (entry.isFile() || (entry.isSymbolicLink() && isFile(path.join(root, child)))) {
+        files.push(child);
       }
-    } else if (stat.isFile()) {
-      files.push(relative);
     }
   };
-  visit(absoluteDirectory, relativeDirectory);
+  visit(relativeDirectory);
   return files;
 }
 
@@ -86,14 +100,104 @@ function nativeInputFiles(projectRoot, platform) {
     ...inputs.localNativeFiles,
     ...inputs.sourceDirectories.flatMap((directory) => walkFiles(projectRoot, directory)),
     ...inputs.localNativeDirectories.flatMap((directory) => walkFiles(projectRoot, directory)),
-    ...trackedPlatformFiles(projectRoot, platform),
+    ...platformFiles(projectRoot, platform),
   ];
-  return [...new Set(candidates)]
-    .filter((relative) => fs.existsSync(path.join(projectRoot, relative)))
-    .sort();
+  return [...new Set(candidates)].filter((relative) => isFile(path.join(projectRoot, relative))).sort();
 }
 
-function nativeInputContents(projectRoot, relative) {
+function dependencyNames(projectRoot) {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"));
+    return [
+      ...new Set([...Object.keys(manifest.dependencies || {}), ...Object.keys(manifest.devDependencies || {})]),
+    ];
+  } catch {
+    return [];
+  }
+}
+
+function dependencyNativeFiles(projectRoot, name) {
+  let packageRoot;
+  try {
+    packageRoot = fs.realpathSync(path.join(projectRoot, "node_modules", name));
+    const podspecs = fs.readdirSync(packageRoot).filter((entry) => entry.endsWith(".podspec"));
+    const directories =
+      name === "react-native"
+        ? [...DEPENDENCY_NATIVE_DIRECTORIES, ...REACT_NATIVE_NATIVE_DIRECTORIES]
+        : DEPENDENCY_NATIVE_DIRECTORIES;
+    return [...podspecs, ...directories.flatMap((directory) => walkFiles(packageRoot, directory))]
+      .filter((relative) => !JAVASCRIPT_EXTENSIONS.has(path.extname(relative)))
+      .map((relative) => ({
+        key: path.join("node_modules", name, relative),
+        absolute: path.join(packageRoot, relative),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function nativeInputEntries(projectRoot, platform) {
+  const projectEntries = nativeInputFiles(projectRoot, platform).map((relative) => ({
+    key: relative,
+    absolute: path.join(projectRoot, relative),
+  }));
+  const dependencyEntries = dependencyNames(projectRoot).flatMap((name) =>
+    dependencyNativeFiles(projectRoot, name)
+  );
+  return [...projectEntries, ...dependencyEntries]
+    .map((entry) => ({ ...entry, key: entry.key.replaceAll(path.sep, "/") }))
+    .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+}
+
+function readMemo(memoPath) {
+  try {
+    return new Map(Object.entries(JSON.parse(fs.readFileSync(memoPath, "utf8"))));
+  } catch {
+    return new Map();
+  }
+}
+
+function writeMemo(memoPath, memo, used) {
+  const unused = [...memo].filter(([key]) => !used.has(key));
+  const room = Math.max(0, MEMO_ENTRY_LIMIT - used.size);
+  const kept = [...unused.slice(Math.max(0, unused.length - room)), ...used];
+  const temporaryPath = `${memoPath}.${process.pid}`;
+  try {
+    fs.mkdirSync(path.dirname(memoPath), { recursive: true });
+    fs.writeFileSync(temporaryPath, JSON.stringify(Object.fromEntries(kept)));
+    fs.renameSync(temporaryPath, memoPath);
+  } catch {
+    fs.rmSync(temporaryPath, { force: true });
+  }
+}
+
+function sha256(contents) {
+  return crypto.createHash("sha256").update(contents).digest("hex");
+}
+
+function contentHasher(memoPath) {
+  const memo = memoPath ? readMemo(memoPath) : new Map();
+  const used = new Map();
+  let computed = false;
+  return {
+    hash(absolute) {
+      const stat = fs.statSync(absolute, { bigint: true });
+      const memoKey = `${fs.realpathSync.native(absolute)}\0${stat.ino}\0${stat.size}\0${stat.mtimeNs}`;
+      let digest = memo.get(memoKey);
+      if (!digest) {
+        digest = sha256(fs.readFileSync(absolute));
+        computed = true;
+      }
+      used.set(memoKey, digest);
+      return digest;
+    },
+    save() {
+      if (memoPath && computed) writeMemo(memoPath, memo, used);
+    },
+  };
+}
+
+function reducedInputContents(projectRoot, relative) {
   const absolute = path.join(projectRoot, relative);
   if (relative === PROJECT_CONFIG_FILE) {
     // Only the native identity contract shapes the binary; orchestration
@@ -107,7 +211,7 @@ function nativeInputContents(projectRoot, relative) {
       })
     );
   }
-  if (relative !== "package.json") return fs.readFileSync(absolute);
+  if (relative !== "package.json") return null;
   const manifest = JSON.parse(fs.readFileSync(absolute, "utf8"));
   // Package-manager scripts and descriptive metadata cannot affect the native
   // shell. Dependency declarations can, so keep every dependency section and
@@ -125,17 +229,20 @@ function nativeInputContents(projectRoot, relative) {
   );
 }
 
-function calculateNativeFingerprint({ projectRoot, platform, runOptions = {} }) {
+function calculateNativeFingerprint({ projectRoot, platform, runOptions = {}, memoPath }) {
   const hash = crypto.createHash("sha256");
   const configuration = runOptions.configuration || runOptions.variant || "Debug";
-  hash.update(`sim-fleet-native-v1\0${platform}\0${configuration}\0${process.arch}\0${xcodeIdentity()}\0`);
-  for (const relative of nativeInputFiles(projectRoot, platform)) {
-    hash.update(relative.replaceAll(path.sep, "/"));
+  const contents = contentHasher(memoPath);
+  hash.update(`sim-fleet-native-v2\0${platform}\0${configuration}\0${process.arch}\0${xcodeIdentity()}\0`);
+  for (const { key, absolute } of nativeInputEntries(projectRoot, platform)) {
+    const reduced = reducedInputContents(projectRoot, key);
+    hash.update(key);
     hash.update("\0");
-    hash.update(nativeInputContents(projectRoot, relative));
+    hash.update(reduced ? sha256(reduced) : contents.hash(absolute));
     hash.update("\0");
   }
+  contents.save();
   return hash.digest("hex");
 }
 
-module.exports = { calculateNativeFingerprint, nativeInputFiles, readProjectConfig };
+module.exports = { calculateNativeFingerprint, nativeInputEntries, nativeInputFiles, readProjectConfig };

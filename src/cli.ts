@@ -1,3 +1,27 @@
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  UsageError,
+  isHelpRequest,
+  parseLaneEnvArgs,
+  parseLaneSwitchArgs,
+  parseLaneTargetArgs,
+  parseLaneUpArgs,
+  parseNativeEnsureArgs,
+  usageFor,
+  type LaneTargetArgs,
+} from "./cli-args";
+import { acquireWhenFree, type LaneAcquireAttempt } from "./lane-wait";
+import {
+  laneShellVariables,
+  shellExportLine,
+  worktreeLane,
+  type LaneConnection,
+  type ListedLane,
+} from "./lane-env";
+
 const baseUrl = process.env.SIM_FLEET_URL || "http://127.0.0.1:8790";
 const args = process.argv.slice(2);
 
@@ -24,9 +48,15 @@ function identityHeaders(): Record<string, string> {
     : {};
 }
 
+function worktreeRoot(): string {
+  const result = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
+  if (result.status !== 0) throw new Error("Run simfleet lane from inside a git worktree");
+  return result.stdout.trim();
+}
+
 function usage(): never {
-  const help = ["help", "--help", "-h"].includes(args[0] ?? "");
-  (help ? console.log : console.error)(`Usage:
+  const help = isHelpRequest(args);
+  const usageText = `Usage:
   simfleet serve [--no-tray]          start the dashboard + API (127.0.0.1:8790)
   simfleet tray                       run the macOS menu-bar icon
   simfleet init                       write a starter .sim-fleet/project.json
@@ -49,11 +79,11 @@ function usage(): never {
   simfleet emu open-url <avd> <url>
   simfleet emu dev-menu <avd>
   simfleet worktree create <name> <branch> [startPoint]
-  simfleet native plan <worktreePath> <debug|release> [simulatorUdid]
-  simfleet native ensure <worktreePath> <udid> <debug|release>
+  simfleet native plan <worktreePath> <debug|release> [udid|serial]
+  simfleet native ensure <worktreePath> <udid|serial> <debug|release> [--force]
+                                      reuse the cached build for the native fingerprint or build it, then
+                                      install; --force rebuilds and replaces the cached build
   simfleet sim list
-  simfleet sim creation-options
-  simfleet sim create <name> <device-type-id> <runtime-id>
   simfleet sim <boot|slim|restore|shutdown|open> <udid>   (boot is slim; --stock opts out)
   simfleet sim ui <udid> [x y]
   simfleet sim tap <udid> <x> <y> [width height]
@@ -64,15 +94,91 @@ function usage(): never {
   simfleet sim rotate <udid> <orientation>
   simfleet sim open-url <udid> <url>
   simfleet sim shake <udid>
+  simfleet lane up [ios|android] [environment] [--device <id>] [--stock] [--tablet] [--wait <seconds>] [--export]
+                                      lease a free pool device + Metro port for this worktree and session;
+                                      checks the device and repairs what the last session left (lock screen,
+                                      RTL, font scale, locale, network, app data); skips a device it cannot
+                                      repair and reports why; --device picks one pool device (udid or AVD);
+                                      --stock uses an unslimmed device (push, photos, TalkBack, ...);
+                                      --tablet uses the (stock) tablet pool; when the pool is full it waits
+                                      for a device to free (default ${DEFAULT_LANE_WAIT_SECONDS}s); --export prints
+                                      one shell export line instead of JSON, for eval "$(...)"
+  simfleet lane env [--worktree <path>] [--platform ios|android]
+                                      print the export line of the lane already up for this worktree
+  simfleet lane switch <laneId> <worktreePath>
+                                      keep the lane's device, claim and port; serve another worktree's Metro
+                                      on it (then native ensure + lane launch, as printed)
+  simfleet lane down [laneId]         stop this session's lanes (Metro, claim, device it booted)
   simfleet lane list
-  simfleet lane start <worktreePath> <udid> [environment] [mode] [preferredPort]
-  simfleet lane <launch|stop|log> <laneId>
-  simfleet lane open-url <laneId> <url-or-path>`);
+  simfleet lane launch [laneId] [--wait] [--timeout <seconds>] [--platform ios|android]
+                                      (re)start the app on the lane's Metro; --wait blocks until the JS bundle loads
+  simfleet lane wait [laneId] [--timeout <seconds>] [--platform ios|android]
+                                      block until the app finished loading the JS bundle since its latest launch
+                                      (default timeout ${DEFAULT_BUNDLE_TIMEOUT_SECONDS}s)
+  simfleet lane <stop|log> [laneId] [--platform ios|android]
+  simfleet lane open-url [laneId] <url-or-path> [--platform ios|android]
+                                      launch, wait, stop, log and open-url act on this worktree's lane
+                                      when no laneId is given; --platform picks one when it holds two`;
+  (help ? console.log : console.error)(usageFor(usageText, args[0]));
   process.exit(help ? 0 : 2);
 }
 
+const SERVER_START_TIMEOUT_MS = 90_000;
+const LAUNCH_AGENT_LABEL = "dev.simfleet.serve";
+const DEFAULT_BUNDLE_TIMEOUT_SECONDS = 600;
+
+function kickstartLaunchAgent(): boolean {
+  if (process.platform !== "darwin") return false;
+  const job = `gui/${os.userInfo().uid}/${LAUNCH_AGENT_LABEL}`;
+  return spawnSync("launchctl", ["kickstart", job], { stdio: "ignore" }).status === 0;
+}
+
+function spawnDetachedServer(logDirectory: string): () => boolean {
+  const log = fs.openSync(path.join(logDirectory, "serve.log"), "a");
+  const entry = path.resolve(import.meta.dir, "..", "bin", "simfleet.ts");
+  const child = spawn(process.execPath, [entry, "serve"], {
+    detached: true,
+    stdio: ["ignore", log, log],
+  });
+  let exited = false;
+  child.once("exit", () => {
+    exited = true;
+  });
+  child.unref();
+  fs.closeSync(log);
+  return () => exited;
+}
+
+/** Starts `simfleet serve` in the background when nothing answers, so agents never have to. */
+async function startServer(): Promise<void> {
+  const logDirectory = path.join(os.homedir(), "Library", "Logs", "simfleet");
+  fs.mkdirSync(logDirectory, { recursive: true });
+  const serverExited = kickstartLaunchAgent() ? () => false : spawnDetachedServer(logDirectory);
+  const deadline = Date.now() + SERVER_START_TIMEOUT_MS;
+  while (Date.now() < deadline && !serverExited()) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    try {
+      await fetch(new URL("/api/v1/capabilities", baseUrl), { signal: AbortSignal.timeout(1000) });
+      return;
+    } catch {
+      // Still starting.
+    }
+  }
+  throw new Error(`simfleet serve did not start; see ${path.join(logDirectory, "serve.log")}`);
+}
+
+async function fetchServer(url: URL, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (process.env.SIM_FLEET_URL) throw error;
+    await startServer();
+    return fetch(url, init);
+  }
+}
+
 async function request(pathname: string, init?: RequestInit): Promise<unknown> {
-  const response = await fetch(new URL(pathname, baseUrl), {
+  const response = await fetchServer(new URL(pathname, baseUrl), {
     ...init,
     headers: {
       ...identityHeaders(),
@@ -108,26 +214,94 @@ async function post(pathname: string, payload?: unknown): Promise<unknown> {
   });
 }
 
+type Job = { status?: string; error?: string; result?: unknown; poolHolders?: string[] };
+
+async function finishedJob(started: unknown, intervalMs: number): Promise<Job | null> {
+  const accepted = started as { job?: Job; pollUrl?: string };
+  if (!accepted.job || !accepted.pollUrl) return null;
+  let job = accepted.job;
+  while (job.status === "running") {
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    job = ((await request(accepted.pollUrl)) as { job: Job }).job;
+  }
+  return job;
+}
+
 async function waitForJob(
   started: unknown,
   fallbackError: string,
   intervalMs = 1000,
 ): Promise<unknown> {
-  const accepted = started as {
-    job?: { status?: string; error?: string; result?: unknown };
-    pollUrl?: string;
-  };
-  if (!accepted.job || !accepted.pollUrl) return started;
-  let job = accepted.job;
-  while (job.status === "running") {
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-    const current = (await request(accepted.pollUrl)) as {
-      job: { status: string; error?: string; result?: unknown };
-    };
-    job = current.job;
-  }
+  const job = await finishedJob(started, intervalMs);
+  if (!job) return started;
   if (job.status === "failed") throw new Error(job.error || fallbackError);
   return job.result ?? job;
+}
+
+const DEFAULT_LANE_WAIT_SECONDS = 1800;
+const LANE_RETRY_INTERVAL_MS = 10_000;
+
+async function laneUp(rest: string[]): Promise<unknown> {
+  const { platform, environment, deviceId, stock, tablet, shellExport, waitSeconds: requestedWait } =
+    parseLaneUpArgs(rest);
+  const kind = tablet ? "tablet" : stock ? "stock" : "slim";
+  const waitSeconds = requestedWait ?? DEFAULT_LANE_WAIT_SECONDS;
+  if (!callerIdentity()) {
+    throw new Error("Could not detect the calling agent session; set SIMFLEET_AGENT and SIMFLEET_SESSION_ID");
+  }
+  const worktreePath = worktreeRoot();
+  const attempt = async (): Promise<LaneAcquireAttempt> => {
+    const job = await finishedJob(
+      await post("/api/v1/lanes/acquire", { worktreePath, platform, environment, deviceId, stock, tablet }),
+      1000,
+    );
+    if (!job) throw new Error("Lane acquire did not start a job");
+    if (job.status === "failed" && job.poolHolders) return { poolHolders: job.poolHolders };
+    if (job.status === "failed") throw new Error(job.error || "Lane acquire failed");
+    return { acquired: job.result };
+  };
+  const acquired = (await acquireWhenFree({
+    attempt,
+    timeoutSeconds: waitSeconds,
+    retryIntervalMs: LANE_RETRY_INTERVAL_MS,
+    onWaitStart: (poolHolders) =>
+      console.error(
+        `Every ${kind} ${platform} lane device is taken (${poolHolders.join("; ")}); waiting up to ${waitSeconds}s for one to free`,
+      ),
+  })) as LaneConnection & { skippedUnhealthy?: string[] };
+  for (const skipped of acquired.skippedUnhealthy || []) console.error(`Skipped ${skipped}`);
+  const exportLine = shellExportLine(laneShellVariables(acquired));
+  if (shellExport) return exportLine;
+  console.error(exportLine);
+  return acquired;
+}
+
+async function laneEnv(rest: string[]): Promise<string> {
+  const { worktreePath = worktreeRoot(), platform } = parseLaneEnvArgs(rest, process.cwd());
+  const { lanes } = (await request("/api/v1/lanes")) as { lanes: ListedLane[] };
+  const lane = worktreeLane(lanes, worktreePath, platform);
+  const connection = (await request(`/api/v1/lanes/${encodeURIComponent(lane.id)}/env`)) as LaneConnection;
+  return shellExportLine(laneShellVariables(connection));
+}
+
+async function waitForBundle(laneId: string, timeoutSeconds: number): Promise<unknown> {
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  for (;;) {
+    const status = (await request(`/api/v1/lanes/${encodeURIComponent(laneId)}/bundle`)) as {
+      state: "loading" | "loaded" | "failed";
+      error?: string;
+    };
+    if (status.state === "loaded") return status;
+    if (status.state === "failed") {
+      throw new Error(`Lane ${laneId} failed to load its JS bundle: ${status.error}`);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Lane ${laneId} did not finish loading its JS bundle within ${timeoutSeconds}s; see simfleet lane log ${laneId}`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
 }
 
 async function getScreenSize(udid: string): Promise<{ width: number; height: number }> {
@@ -142,7 +316,14 @@ async function getScreenSize(udid: string): Promise<{ width: number; height: num
   return { width, height };
 }
 
+async function laneIdFor(target: LaneTargetArgs): Promise<string> {
+  if (target.laneId !== undefined) return target.laneId;
+  const { lanes } = (await request("/api/v1/lanes")) as { lanes: ListedLane[] };
+  return worktreeLane(lanes, worktreeRoot(), target.platform).id;
+}
+
 async function main(): Promise<unknown> {
+  if (isHelpRequest(args)) usage();
   const [domain, command, ...rest] = args;
   if (domain === "status") return request("/api/v1/status");
   if (domain === "ports") return request("/api/v1/ports");
@@ -186,7 +367,7 @@ async function main(): Promise<unknown> {
     }
     if (command === "screenshot") {
       if (!emuArgs[0]) usage();
-      const response = await fetch(new URL(`${base}/screenshot`, baseUrl), {
+      const response = await fetchServer(new URL(`${base}/screenshot`, baseUrl), {
         headers: identityHeaders(),
       });
       if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
@@ -256,12 +437,12 @@ async function main(): Promise<unknown> {
       return request(`/api/v1/native-builds/plan?${query}`);
     }
     if (command === "ensure") {
-      const [worktreePath, simulatorUdid, mode] = rest;
-      if (!worktreePath || !simulatorUdid || !mode) usage();
+      const { worktreePath, deviceId, mode, force } = parseNativeEnsureArgs(rest);
       const started = (await post("/api/v1/native-builds/ensure", {
         worktreePath,
-        simulatorUdid,
+        simulatorUdid: deviceId,
         mode,
+        force,
       })) as { job?: { id?: string; status?: string; error?: string; result?: unknown } };
       const id = started.job?.id;
       if (!id) return started;
@@ -280,40 +461,56 @@ async function main(): Promise<unknown> {
 
   if (domain === "lane") {
     if (command === "list") return request("/api/v1/lanes");
-    if (command === "start") {
-      const [worktreePath, simulatorUdid, environment = "development", mode = "debug", port] = rest;
-      if (!worktreePath || !simulatorUdid) usage();
-      return post("/api/v1/lanes", {
+    if (command === "up") return laneUp(rest);
+    if (command === "env") return laneEnv(rest);
+    if (command === "switch") {
+      const { laneId, worktreePath } = parseLaneSwitchArgs(rest, process.cwd());
+      const switched = (await post(`/api/v1/lanes/${encodeURIComponent(laneId)}/switch`, {
         worktreePath,
-        simulatorUdid,
-        environment,
-        mode,
-        preferredPort: port === undefined ? undefined : number(port),
-      });
+      })) as { next?: string[] };
+      for (const next of switched.next || []) console.error(next);
+      return switched;
     }
-    if (["launch", "stop"].includes(command || "") && rest[0]) {
-      const started = (await post(`/api/v1/lanes/${encodeURIComponent(rest[0])}/${command}`)) as {
-        job?: { status?: string; error?: string; result?: unknown };
-        pollUrl?: string;
+    if (command === "down") {
+      const identity = callerIdentity();
+      const { lanes } = (await request("/api/v1/lanes")) as {
+        lanes: Array<{ id: string; owner?: { agent: string; sessionId: string } }>;
       };
-      if (command !== "launch" || !started.job || !started.pollUrl) return started;
-      for (;;) {
-        const current = (await request(started.pollUrl)) as {
-          job: { status: string; error?: string; result?: unknown };
-        };
-        if (current.job.status === "complete") return current.job.result;
-        if (current.job.status === "failed")
-          throw new Error(current.job.error || "Lane launch failed");
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
+      const { laneId } = parseLaneTargetArgs("down", rest);
+      const ids = laneId
+        ? [laneId]
+        : lanes
+            .filter(
+              (lane) =>
+                identity &&
+                lane.owner?.agent === identity.agent &&
+                lane.owner.sessionId === identity.sessionId,
+            )
+            .map((lane) => lane.id);
+      const stopped = [];
+      for (const id of ids) stopped.push(await post(`/api/v1/lanes/${encodeURIComponent(id)}/stop`));
+      return { stopped };
     }
-    if (command === "open-url" && rest[0] && rest[1]) {
-      return post(`/api/v1/lanes/${encodeURIComponent(rest[0])}/open-url`, {
-        url: rest.slice(1).join(" "),
+    if (command === "launch" || command === "wait" || command === "stop") {
+      const target = parseLaneTargetArgs(command, rest);
+      const laneId = await laneIdFor(target);
+      const timeoutSeconds = target.timeoutSeconds ?? DEFAULT_BUNDLE_TIMEOUT_SECONDS;
+      if (command === "wait") return waitForBundle(laneId, timeoutSeconds);
+      const started = await post(`/api/v1/lanes/${encodeURIComponent(laneId)}/${command}`);
+      if (command === "stop") return started;
+      const launched = (await waitForJob(started, "Lane launch failed")) as { delivery?: string };
+      if (!target.wait || launched.delivery !== "metro") return launched;
+      return { ...launched, bundle: await waitForBundle(laneId, timeoutSeconds) };
+    }
+    if (command === "open-url") {
+      const target = parseLaneTargetArgs(command, rest);
+      return post(`/api/v1/lanes/${encodeURIComponent(await laneIdFor(target))}/open-url`, {
+        url: target.url,
       });
     }
-    if (command === "log" && rest[0]) {
-      return request(`/api/v1/lanes/${encodeURIComponent(rest[0])}/log`);
+    if (command === "log") {
+      const target = parseLaneTargetArgs(command, rest);
+      return request(`/api/v1/lanes/${encodeURIComponent(await laneIdFor(target))}/log`);
     }
     usage();
   }
@@ -322,14 +519,6 @@ async function main(): Promise<unknown> {
   if (command === "list") {
     const status = (await request("/api/v1/status")) as { simulators: unknown };
     return { simulators: status.simulators };
-  }
-  if (command === "creation-options") {
-    return request("/api/v1/simulator-creation-options");
-  }
-  if (command === "create") {
-    const [name, deviceTypeIdentifier, runtimeIdentifier] = rest;
-    if (!name || !deviceTypeIdentifier || !runtimeIdentifier) usage();
-    return post("/api/v1/simulators", { name, deviceTypeIdentifier, runtimeIdentifier });
   }
 
   const [udid, ...inputArgs] = rest;
@@ -419,6 +608,7 @@ export async function runCli(): Promise<void> {
     console.log(typeof result === "string" ? result : JSON.stringify(result, null, 2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
+    if (error instanceof UsageError) usage();
     process.exit(1);
   }
 }

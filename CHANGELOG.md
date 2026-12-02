@@ -6,6 +6,40 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `simfleet native ensure ... --force` rebuilds the native shell even when the cache holds one,
+  replaces the cached build, and reports `cacheOutcome: "forced"` (`force: true` on
+  `POST /api/v1/native-builds/ensure`).
+- `simfleet lane up --export` prints one `export SIMFLEET_LANE_ID=... SIMFLEET_DEVICE_ID=...
+  RCT_METRO_PORT=... SIMFLEET_APP_ID=... AGENT_DEVICE_STATE_DIR=...` line (plus the agent-device
+  platform and UDID or serial) instead of JSON, for `eval`. `simfleet lane env [--worktree <path>]
+  [--platform ios|android]` prints the same line for the lane a worktree already holds, read-only.
+  Backed by `GET /api/v1/lanes/{laneId}/env`.
+- `simfleet lane wait <lane-id> [--timeout <seconds>]` and `simfleet lane launch <lane-id> --wait` block
+  until the app loaded its JS bundle since the latest launch, and fail with the Metro bundling error,
+  "Metro exited", or a timeout. Backed by `GET /api/v1/lanes/{laneId}/bundle`.
+- `lane up` and `native ensure` refuse to start (HTTP 507) when the worktree, temp, DerivedData, or
+  fleet-state volume has less than `SIM_FLEET_MIN_FREE_GB` free (default 15 GB), naming the free
+  space, the floor, and the largest reclaimable caches in one line.
+- Fixed lane pools: `lanes.iosSimulators`, `iosStockSimulators`, `iosTabletSimulators`, and
+  `androidTabletAvds` join `androidAvds` / `androidStockAvds`. `lane up --tablet` uses the tablet pool,
+  which always boots stock. `lane up` waits for a pool device to free (`--wait <seconds>`, default
+  1800) and prints `appId` and a per-lane `agentDeviceStateDir`.
+
+### Changed
+
+- The native fingerprint (seed `sim-fleet-native-v2`) now hashes untracked, non-ignored files under
+  `ios/` and `android/`, walks those folders when git is unavailable, adds `Gemfile.lock`, and hashes
+  the native folders (`ios`, `android`, `cpp`, `common`, `apple`, react-native's `React*` and
+  `Libraries`) and podspecs of every `dependencies` and `devDependencies` entry, workspace packages
+  included. File hashes are memoized in `fingerprint-memo.json` in the native cache directory.
+- `lane up` never creates simulators or AVDs; a full pool waits instead.
+- `sim`/`emu` boot, shutdown, slim, restore, tune, input, `ui`, and screenshot refuse (409) a device
+  another session holds; requests without an agent identity may only watch. Stopping a lane needs
+  the caller's agent identity.
+- `lane.bundleId` is the Android package on Android lanes.
+
 ### Fixed
 
 - Live Android video works with scrcpy 4. scrcpy 4 sends the video size in its own header and moved

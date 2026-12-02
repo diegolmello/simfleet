@@ -16,3 +16,5 @@ Reports the native fingerprint, cache hit or miss, the cached artifact, whether 
 ```
 
 Starts a single-flight job: the first request for a fingerprint builds it, and concurrent requests wait for the same job. Poll `GET /api/v1/native-builds/jobs/{jobId}` until it completes; the artifact is then installed on the simulator.
+
+Returns 507 without starting a job when a volume the build writes to (the worktree, temp directory, Xcode DerivedData, or fleet state) has less than `SIM_FLEET_MIN_FREE_GB` free (default 15). The error names the free space, the floor, and the largest reclaimable caches. `POST /api/v1/lanes/acquire` (`simfleet lane up`) applies the same floor.

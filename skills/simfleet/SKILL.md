@@ -36,20 +36,34 @@ simfleet ports                 # environment port ranges and live leases
 simfleet sim list | emu list | lane list | agents
 ```
 
+Read [`references/ios-sim-keyboard.md`](references/ios-sim-keyboard.md) when an iOS simulator shows a cursor but no software keyboard, or Simulator.app seems missing on Xcode 27.
+
 Read [`references/api.md`](references/api.md) when the CLI lacks an operation or another program needs
 the HTTP/WebSocket contract.
 
 ## Rules
 
-- **Devices are always slim unless the user explicitly asks for stock.** Boot with
+- **Devices are always slim unless the user or the feature needs stock** (`lane up --stock`, or
+  `lane up --tablet` for an iPad / Android tablet, which is always stock). Boot with
   `simfleet sim boot <udid>` / `simfleet emu boot <avd>`; both apply and verify the slim profile. Do not
   boot fleet devices with `xcrun simctl boot`, Xcode, Android Studio, or another tool's boot command.
   The server auto-slims strays (Android live; iOS only in its first minutes, because SimSlim reboots).
   Use `--stock`, `sim restore`, or `emu restore` only on explicit request, and `slim` afterwards.
+- **Get every device from `simfleet lane up`** (`--stock` / `--tablet` when needed). Do not boot, pick,
+  or create devices yourself. The fleet is a fixed pool; it never creates simulators or emulators.
+- **Pin agent-device to the lane.** `lane up` prints `agentDeviceEnv` in its JSON and the same values
+  in one `export` line on stderr: `AGENT_DEVICE_STATE_DIR`, `AGENT_DEVICE_PLATFORM`, and
+  `AGENT_DEVICE_UDID` (iOS) or `AGENT_DEVICE_SERIAL` (Android). Set all of them on every
+  `agent-device` command that drives the lane's device, and open the app by the printed `appId`. The
+  state directory alone does not pick a device ("AMBIGUOUS_MATCH: 5 devices match"); the UDID/serial
+  variables do, exactly like `--udid`/`--serial`. Never pass an emulator serial to `--device`, which
+  takes a device name ("DEVICE_NOT_FOUND ... Did you mean --serial").
 - **Claim what you hold.** Every CLI call from a Claude Code or Codex session is attributed to the
   device it touches. Run `simfleet claim <udid-or-avd> "what you are doing"` before a long task and
-  `simfleet release <udid-or-avd>` when done. Never drive a device another live session has claimed
-  (check `simfleet agents`).
+  `simfleet release <udid-or-avd>` when done. Claims are exclusive: claiming, starting a lane on, or
+  driving (`sim`/`emu` boot, shutdown, slim, restore, input, `ui`, screenshot) a device another live
+  session holds fails with 409 naming the holder. A session idle for 30 minutes loses its lanes and
+  claims; run `lane up` again when you come back.
 - **Lanes own ports.** A debug lane leases its Metro port from the environment's range; release lanes
   embed JS and have no Metro. Never pick ports by hand, hash branch names into ports, or kill an
   unknown Node/Metro process — inspect `ports`/`status` and stop the owning lane.
@@ -57,28 +71,121 @@ the HTTP/WebSocket contract.
   (development/staging/preprod/production) select runtime JS config and never force a native build.
 - **JS-first.** For ordinary React Native changes: start a lane, wait for Metro, launch. Build natively
   only when native inputs changed, and only through `native plan` / `native ensure` (fingerprinted,
-  single-flight, shared across agents) — never `expo run:ios`, CocoaPods, or Xcode directly.
+  single-flight, shared across agents) — never `expo run:ios`, CocoaPods, Xcode, or Gradle directly.
 - Work in existing worktrees. Create one only when asked, via `simfleet worktree create`.
-- Stop only lanes you started.
+- Stop only lanes you started; stopping another live session's lane fails with 409.
 
 ## Run a worktree on a device
 
+One command gives this session a device and a Metro port nobody else holds:
+
 ```bash
-simfleet status && simfleet ports                          # 1. inspect ownership first
-simfleet sim boot <udid>                                   # 2. or: simfleet emu boot <avd>
-simfleet claim <udid> "testing checkout on feature-x"      # 3.
-simfleet native plan <abs-worktree> debug <udid>           # 4. iOS: expect a cache hit for JS-only work
-simfleet native ensure <abs-worktree> <udid> debug
-simfleet lane start <abs-worktree> <udid-or-avd> [environment] [debug|release]   # 5.
-simfleet lane launch <lane-id>                             # 6. waits for Metro health
-simfleet lane open-url <lane-id> <path-or-url>             #    uses the mode's scheme
+eval "$(simfleet lane up ios --export)"   # or: android  [environment] [--device <udid|avd>] [--stock] [--tablet] [--wait <seconds>]
+eval "$(simfleet lane env --platform ios)" && agent-device ...   # every later command: shell vars do not persist between tool calls
 ```
 
-Lane creation fails rather than stealing a worktree, device, or occupied port. If launch reports Metro
-not ready, read `simfleet lane log <lane-id>` and fix the actual Metro error while keeping the lease.
+`--export` prints one line instead of JSON: `export SIMFLEET_LANE_ID=... SIMFLEET_DEVICE_ID=...
+RCT_METRO_PORT=... SIMFLEET_APP_ID=... AGENT_DEVICE_STATE_DIR=... AGENT_DEVICE_PLATFORM=...
+AGENT_DEVICE_UDID=...` (`SIMFLEET_SERIAL`/`AGENT_DEVICE_SERIAL` on Android). `simfleet lane env
+[--worktree <path>] [--platform ios|android]` reprints it read-only for the lane this worktree already
+holds, so after context compaction run that; never pipe `lane up` through `tail`, re-parse `lane list`, or
+invent an `AGENT_DEVICE_STATE_DIR`: take it from this line.
 
-Parallel agents each own exactly one worktree, device, and lane; `native ensure` may be called
-concurrently (one build, everyone reuses it).
+Pass a specific pool device with `--device <udid|avd>` (for example `simfleet lane up ios --device
+9215283A-...`); do not pad positionals with `""` to reach it.
+
+Run it from inside the worktree. It starts the server if needed, picks a device from the project's pool
+that no other session holds (a shut-down one, or one this session already claims), claims it, leases a
+Metro port, starts Metro, boots the device, and prints JSON on stdout with `laneId`, `deviceId`
+(`serial` on Android), `port`, `metroUrl`, `appId` (the iOS bundle id or the Android package), and
+`agentDeviceStateDir`. Running it again returns the same lane. It never takes a device another session
+holds or one booted outside the fleet, and it never creates one: when every pool device is taken it
+prints one line on stderr naming the holders and waits for a device to free (30 minutes by default,
+`--wait <seconds>` to change, `--wait 0` to fail at once), then exits non-zero listing the holders.
+
+Add `--stock` when the feature needs what slim disables (remote push, universal links, photos,
+Keychain, contacts, widgets, Siri; on Android camera, TalkBack/TTS, calendar), and `--tablet` for an
+iPad or Android tablet (always stock). Slim, stock, and tablet devices are separate pools listed in
+`.sim-fleet/project.json` (`lanes.iosSimulators`, `iosStockSimulators`, `iosTabletSimulators`,
+`androidAvds`, `androidStockAvds`, `androidTabletAvds`); a lane never converts one into another, and an
+explicit `deviceId` must be in the pool for the flags you pass. If a feature fails only on a slim
+device, re-check on a `--stock` lane before calling it an app bug.
+
+Fleet devices keep whatever the previous session left, so before handing a device out `lane up`
+checks it and repairs what it can, and reports both in `health` (`repaired`, `causes`, `skipped`):
+
+- Android: no lock-screen PIN/pattern, lock screen disabled and keyguard dismissed, the global
+  force-RTL debug flag off, font scale 1.0, locale en-US, a working network (Wi-Fi toggled once if
+  not), and the app's data cleared with `pm clear <appId>` when it is installed.
+- iOS: language en-US, region en_US, no forced RTL writing direction, default content size (`large`),
+  and the app uninstalled with its App Group containers emptied, so `native ensure` installs it fresh.
+  Simulators share the host network, so there is no network check.
+
+Every new lane therefore starts signed out with default settings: sign in again after `lane up`
+(`lane switch` below keeps the device and does not reset it). A device it cannot repair (a PIN whose
+value is unknown, no network after one retry, a locale it cannot set) is marked unhealthy with its
+causes and the lane takes the next pool device; `lane up` prints `Skipped <device> is unhealthy:
+<causes>` on stderr, and `status`, `sim list` and `emu list` show the device's `unhealthy` causes.
+Lanes skip that device until a human fixes it and runs `simfleet lane up <platform> --device <id>`,
+which checks it again and clears the mark when it passes. Report an unhealthy device to the user with
+its causes; do not try to work around it.
+
+Then install the app on that device if it is missing, and launch it against the lane's Metro:
+
+```bash
+simfleet lane launch [lane-id] --wait   # points the app at the lane's Metro, (re)starts it, blocks until the JS bundle loaded
+simfleet lane wait [lane-id] [--timeout <seconds>]   # same wait on its own (default 600 s)
+simfleet lane open-url [lane-id] <path-or-url>
+```
+
+Without a lane id, `launch`, `wait`, `log`, `stop` and `open-url` act on this worktree's lane; add
+`--platform ios|android` when the worktree holds one of each. `-h` after any subcommand prints its usage.
+
+Wait for the bundle with `lane launch --wait` or `lane wait`, never by grepping `lane log`: Metro
+prints no "100%" line, and a failed build prints the same `BUNDLE ./index.js` line as a finished one.
+`lane wait` exits 0 once the app loaded its bundle since the latest `lane launch`, and non-zero with
+the Metro bundling error, "Metro exited", or a timeout.
+
+- Build natively only through `native plan` / `native ensure <abs-worktree> <deviceId|serial> debug`,
+  then `lane launch`. The lane's `deviceId` (iOS) or `serial` (Android) picks the platform.
+- The native fingerprint covers `ios/` or `android/` (tracked and untracked, minus ignored files),
+  root manifests and lockfiles, `patches/`, and the native folders and podspecs of every package.json
+  dependency, workspace packages included. JS never changes it. If `native ensure` still reuses a
+  build you know is stale, add `--force`: it rebuilds, replaces the cached build, and reports
+  `cacheOutcome: "forced"`.
+- iOS: Expo projects are prebuilt first; `framework: "react-native"` projects build the checked-in
+  `ios/` as is, run CocoaPods only when `Pods/Manifest.lock` differs from `Podfile.lock`, and use the
+  scheme named after the app project (override with `nativeShells.<mode>.xcodeScheme`).
+- Android (`framework: "react-native"` only): `:app:assemble<Mode>` for the host ABI; a differently
+  signed copy already on the device is uninstalled, then replaced.
+- Never start Metro yourself; the lane's Metro is the only one this worktree should use.
+
+If `lane up` or `native ensure` fails with 507 "Not enough disk space", stop and report that line as
+BLOCKED: it names the free space, the floor (`SIM_FLEET_MIN_FREE_GB`, default 15 GB), and the largest
+reclaimable caches. Never delete caches to get past it unless the user asks, and never run two cold
+`native ensure` builds at once on a nearly full disk.
+
+If launch reports Metro not ready, read `simfleet lane log <lane-id>` and fix the actual Metro error
+while keeping the lease.
+
+### Compare two worktrees (A/B) on one lane
+
+A lane can move between worktrees without giving up its device, claim, lane id, agent-device state,
+or Metro port. `lane switch` stops the lane's Metro, starts Metro from the other worktree on the same
+port, and prints the two commands that follow; the app's data and the signed-in user stay.
+
+```bash
+cd /abs/branch-worktree && simfleet lane up android        # once; note laneId and serial
+simfleet native ensure /abs/branch-worktree <serial> debug && simfleet lane launch <lane-id> --wait
+# ...capture side A...
+simfleet lane switch <lane-id> /abs/develop-worktree     # prints the next two commands
+simfleet native ensure /abs/develop-worktree <serial> debug && simfleet lane launch <lane-id> --wait
+# ...capture side B; switch back to /abs/branch-worktree the same way...
+```
+
+`native ensure` reuses the cached build for each side and installs only when the two sides' native
+fingerprints differ; an install keeps the app's data unless an Android build is signed differently,
+and when only JS differs it is a no-op. Sign in once per lane, not once per side. Run `lane down <lane-id>` at the end, not between sides.
 
 ## Drive a device
 
@@ -97,21 +204,31 @@ simfleet emu tap|swipe|type|key|button|open-url|dev-menu <avd> ...
 simfleet emu screenshot <avd> /abs/out.png
 ```
 
+When the app registers Appduct tools (`appduct_*` MCP tools), read
+[`references/appduct.md`](references/appduct.md) before the first connect: sessions die on every relaunch.
+
 Android devices are addressed by AVD name (the `emulator-5554` serial only exists while running).
-Android lanes are debug-only; `lane launch` sets up `adb reverse` and opens the dev client, which must
-already be installed.
+Android lanes are debug-only; `lane launch` sets up `adb reverse` and opens the dev client (or, for
+`framework: "react-native"`, pins the app's Metro host to the lane port), which must already be installed.
 
 ## Stop
 
+Run `simfleet lane down <lane-id>` as soon as the device is no longer needed, so a waiting agent gets it:
+
 ```bash
-simfleet lane stop <lane-id>
-simfleet release <udid-or-avd>
-simfleet sim shutdown <udid> | simfleet emu shutdown <avd>     # only devices you booted
+simfleet lane down <lane-id>            # your lane: Metro, port, claim, agent-device state dir, and the device it booted
 ```
+
+Always pass the lane id. Subagents share their parent's session, so a bare `lane down` also tears down sibling agents' lanes.
+
+Lanes whose Claude Code session exits or sits idle for 30 minutes are torn down automatically, and
+devices the fleet booted shut down after 30 minutes unattended, but do not rely on it: run `lane down <lane-id>`
+when the work is done. A lane command on a lane that already ended answers 410 with when and why it
+ended; run `lane up` for a new lane. `lane down` on an ended lane succeeds and reports `alreadyEnded`.
 
 ## Report
 
 State the lane ID, worktree/branch, device, environment/mode, bundle ID, Metro port and health (or
 embedded delivery), whether the device is slim, and whether the native artifact was reused or rebuilt.
 Metro health or a successful launch is not proof a feature works; include UI evidence of the feature
-itself.
+itself. Any video in that evidence goes through the `evidence-video` skill.

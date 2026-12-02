@@ -16,7 +16,7 @@ The `simfleet` CLI detects the session it runs in and sends it with every reques
 | Codex | `CODEX_THREAD_ID` or `CODEX_SESSION_ID` |
 | Anything else | `SIMFLEET_AGENT` and `SIMFLEET_SESSION_ID` |
 
-A device request (tap, boot, screenshot, lane start, …) from a session records a **touch** on that device. Touches expire after 30 minutes without activity. A lane whose worktree matches an agent session's working directory is attributed to that session too.
+A device request (tap, boot, screenshot, lane up, …) from a session records a **touch** on that device. Touches expire after 30 minutes without activity. A lane whose worktree matches an agent session's working directory is attributed to that session too.
 
 ## Claims
 
@@ -28,8 +28,10 @@ simfleet release <udid-or-avd>
 simfleet agents                      # live sessions and the devices attached to each
 ```
 
+Claims and lanes are exclusive. A request from another session to boot, shut down, slim, restore, send input to, or read the UI or a screenshot of a held device fails with 409 naming the holder. Requests without an agent identity (the dashboard) can still watch a held device but not drive it.
+
 <Warning>
-Claims are a convention agents follow, not a lock. The bundled [agent skill](/docs/agent-skill) tells agents never to drive a device another live session has claimed.
+Subagents inherit their parent's session id, so they share its claims and lanes; the fleet cannot tell them apart.
 </Warning>
 
 ## Where you see it

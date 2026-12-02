@@ -11,13 +11,23 @@ Mutations return a non-2xx response with `{ "error": "..." }` when rejected.
 - `GET /api/v1/ports` returns each environment/mode range, active leases, and the next available port.
 - `GET /api/v1/lanes` returns managed lane state and Metro health.
 - `GET /api/v1/lanes/{laneId}/log?maxCharacters=20000` returns the tail as plain text.
+- `GET /api/v1/lanes/{laneId}/bundle` reports whether the app loaded its JS bundle since the lane's
+  latest launch: `{ "laneId", "state": "loading" }`, `{ "state": "loaded", "line" }`, or
+  `{ "state": "failed", "error" }` (a Metro bundling error, or Metro exited). Release lanes return 409.
+  `simfleet lane wait` polls it.
+- `GET /api/v1/lanes/{laneId}/env` returns a running lane's `laneId`, `platform`, `appId`, `deviceId`
+  (`serial` on Android), `port`, `metroUrl`, `agentDeviceStateDir` and `agentDeviceEnv`, the same
+  fields `lane up` returns. A stopped lane returns 409. `simfleet lane env` reads it.
 - `GET /api/v1/simulator-creation-options` returns installed device-type and runtime identifiers.
 - `GET /api/v1/native-builds/plan?worktreePath=...&mode=debug&simulatorUdid=...` reports the native
   fingerprint, cache hit/miss, artifact, installation state, Google services file, and whether its
   installed app identifier is declared in the project's `nativeAuth` allowlist, without building.
 - `POST /api/v1/native-builds/ensure` with `worktreePath`, `simulatorUdid`, and `mode` starts an
-  asynchronous, single-flight build/install job. Poll the returned job URL through
-  `GET /api/v1/native-builds/jobs/{jobId}`.
+  asynchronous, single-flight build/install job. `force: true` skips the cached build, rebuilds, and
+  replaces it; the result's `cacheOutcome` is then `"forced"`. Poll the returned job URL through
+  `GET /api/v1/native-builds/jobs/{jobId}`. It returns 507 without starting when a volume the build
+  writes to (worktree, temp directory, Xcode DerivedData, fleet state) has less than
+  `SIM_FLEET_MIN_FREE_GB` free (default 15); `POST /api/v1/lanes/acquire` applies the same floor.
 
 ## Worktree creation
 
@@ -57,12 +67,21 @@ when free. Release lanes embed JS and return `port: null`, `metroPid: null`.
 - `POST /api/v1/lanes/{laneId}/open-url` with `{ "url": "buy" }` chooses the lane build mode's scheme;
   a fully-qualified URL is passed through unchanged.
 - `POST /api/v1/lanes/{laneId}/stop` releases the lane and stops only a Metro process group owned by it.
+- `POST /api/v1/lanes/{laneId}/switch` with `{ "worktreePath": "/absolute/other/worktree" }` keeps the
+  debug lane's id, device, claim, and port, restarts its Metro from that worktree, and returns the lane
+  plus `next`: the `native ensure` and `lane launch` commands to run. 409 when another session owns the
+  lane, the lane is a release lane, or that worktree already has a lane on the platform.
+- `POST /api/v1/lanes/acquire` (what `lane up` calls) checks a newly picked device before handing it
+  out: the job result carries `health` (`healthy`, `causes`, `repaired`, `skipped`) and, when it moved
+  past devices it could not repair, `skippedUnhealthy`. Those devices carry `unhealthy` (`causes`,
+  `since`) in `GET /api/v1/status` until a check on them passes; an explicit `deviceId` re-checks an
+  unhealthy device and fails with 409 naming its causes. The result also carries `agentDeviceEnv`,
+  the environment that pins agent-device to the lane's device.
 
 ## Simulator lifecycle and inspection
 
-Create a simulator with `POST /api/v1/simulators` and
-`{ "name": "Fleet iPhone", "deviceTypeIdentifier": "...", "runtimeIdentifier": "..." }`. Use values
-from `simulator-creation-options`; the new device remains shut down until booted through SimSlim.
+Only the dashboard creates simulators (`POST /api/v1/simulators`) and starts lanes on a chosen device
+(`POST /api/v1/lanes`); other callers get 403. Agents get devices from the configured pool with `lane up`.
 
 - `POST /api/v1/simulators/{udid}/boot`
 - `POST /api/v1/simulators/{udid}/slim`

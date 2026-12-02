@@ -5,6 +5,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import {
   FLEET_CONFIG,
+  FRAMEWORK,
   PROJECT_CONFIG,
   getVariant,
   projectBundleEnv,
@@ -105,6 +106,8 @@ export type SimulatorInput =
 
 type CommandResult = { stdout: string; stderr: string; exitCode: number };
 
+const DEFAULT_RUN_TIMEOUT_MS = 120_000;
+
 export async function run(
   command: string,
   args: string[],
@@ -116,23 +119,25 @@ export async function run(
     stdout: "pipe",
     stderr: "pipe",
   });
+  const timeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
   let timedOut = false;
-  const timeout = options.timeoutMs
-    ? setTimeout(() => {
-        timedOut = true;
-        child.kill();
-      }, options.timeoutMs)
-    : null;
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const killed = new Promise<[string, string, number]>((resolve) => {
+    timeout = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+      resolve(["", "", 124]);
+    }, timeoutMs);
+  });
+  const [stdout, stderr, exitCode] = await Promise.race([
+    Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]),
+    killed,
   ]);
-  if (timeout) clearTimeout(timeout);
+  clearTimeout(timeout);
   return {
     stdout,
     stderr: timedOut
-      ? `${stderr.trim()}\nCommand timed out after ${options.timeoutMs}ms`.trim()
+      ? `${stderr.trim()}\nCommand timed out after ${timeoutMs}ms`.trim()
       : stderr,
     exitCode,
   };
@@ -551,23 +556,24 @@ export function isProcessRunning(pid: number): boolean {
   }
 }
 
-export function startMetro(session: FleetSession & { port: number }): number {
-  const expoBinary = path.join(session.worktreePath, "node_modules", ".bin", "expo");
-  if (!fs.existsSync(expoBinary)) {
-    throw new Error(`Expo CLI is missing in ${session.worktreePath}/node_modules`);
+function metroCommand(session: FleetSession & { port: number }): [string, string[]] {
+  const binaryName = FRAMEWORK === "react-native" ? "react-native" : "expo";
+  const binary = path.join(session.worktreePath, "node_modules", ".bin", binaryName);
+  if (!fs.existsSync(binary)) {
+    throw new Error(`${binaryName} CLI is missing in ${session.worktreePath}/node_modules`);
   }
+  const shared = ["--port", String(session.port), "--max-workers", String(FLEET_CONFIG.metroMaxWorkers)];
+  return FRAMEWORK === "react-native"
+    ? [binary, ["start", "--host", FLEET_CONFIG.host, ...shared]]
+    : [binary, ["start", "--dev-client", "--localhost", ...shared]];
+}
+
+export function startMetro(session: FleetSession & { port: number }): number {
+  const [binary, args] = metroCommand(session);
   const log = fs.openSync(session.logPath, "a");
   const child = spawn(
-    expoBinary,
-    [
-      "start",
-      "--dev-client",
-      "--localhost",
-      "--port",
-      String(session.port),
-      "--max-workers",
-      String(FLEET_CONFIG.metroMaxWorkers),
-    ],
+    binary,
+    args,
     {
       cwd: session.worktreePath,
       detached: true,
@@ -605,7 +611,7 @@ export async function stopManagedMetro(session: FleetSession): Promise<void> {
   const processResult = await run("ps", ["-p", String(session.metroPid), "-o", "command="]);
   if (
     !processResult.stdout.includes(session.worktreePath) ||
-    !processResult.stdout.includes("expo")
+    !/expo|react-native/.test(processResult.stdout)
   ) {
     throw new Error(`PID ${session.metroPid} no longer belongs to this fleet session`);
   }
