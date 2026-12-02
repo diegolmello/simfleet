@@ -26,6 +26,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The native fingerprint (seed `sim-fleet-native-v2`) now hashes untracked, non-ignored files under
+  `ios/` and `android/`, walks those folders when git is unavailable, adds `Gemfile.lock`, and hashes
+  the native folders (`ios`, `android`, `cpp`, `common`, `apple`, react-native's `React*` and
+  `Libraries`) and podspecs of every `dependencies` and `devDependencies` entry, workspace packages
+  included. File hashes are memoized in `fingerprint-memo.json` in the native cache directory.
 - `lane up` never creates simulators or AVDs; a full pool waits instead.
 - `sim`/`emu` boot, shutdown, slim, restore, tune, input, `ui`, and screenshot refuse (409) a device
   another session holds; requests without an agent identity may only watch. Stopping a lane needs

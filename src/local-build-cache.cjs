@@ -56,8 +56,11 @@ function entryDirectory(context, options = {}) {
   );
 }
 
-async function calculateFingerprintHash(context) {
-  return calculateNativeFingerprint(context);
+async function calculateFingerprintHash(context, options = {}) {
+  return calculateNativeFingerprint({
+    ...context,
+    memoPath: path.join(cacheRoot(context, options), "fingerprint-memo.json"),
+  });
 }
 
 function isNativeArtifact(artifactPath) {
