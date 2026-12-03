@@ -103,6 +103,7 @@ import {
   nativeIdentifierFor,
 } from "./native";
 import { createFleetWorktree } from "./worktree";
+import { type PlatformDevice, reapableDevices } from "./unattended";
 import {
   allocatePort,
   browserControlHealthy,
@@ -1221,7 +1222,7 @@ let ownersMissingLastTick = new Set<string>();
 
 /**
  * Lanes whose owning Claude session exited or sat idle past the lease are torn down, device
- * included; dead ownerless lanes are dropped; devices the fleet booted shut down once unattended.
+ * included; dead ownerless lanes are dropped; fleet-booted and pool devices shut down once unattended.
  */
 async function reapOrphanedLanes(): Promise<void> {
   if (reapingLanes) return;
@@ -1267,10 +1268,33 @@ async function stopOrphanedLanes(): Promise<void> {
 
 const unattendedSince = new Map<string, number>();
 
+async function bootedDevices(): Promise<PlatformDevice[]> {
+  const processes = await getProcesses();
+  const [simulators, emulators] = await Promise.all([
+    getSimulators(processes),
+    getEmulators(processes).catch(() => []),
+  ]);
+  return [
+    ...simulators.map((simulator) => ({
+      id: simulator.udid,
+      name: simulator.name,
+      state: simulator.state,
+      platform: "ios" as const,
+    })),
+    ...emulators.map((emulator) => ({
+      id: emulator.avd,
+      name: emulator.avd,
+      state: emulator.state,
+      platform: "android" as const,
+    })),
+  ];
+}
+
 async function shutDownUnattendedDevices(): Promise<void> {
   const sessions = getAgentSessions();
   const lanes = loadState().sessions;
-  for (const boot of fleetBoots()) {
+  const devices = await bootedDevices();
+  for (const boot of reapableDevices(fleetBoots(), devices, PROJECT_CONFIG.lanes)) {
     const operations = boot.platform === "android" ? emulatorOperations : simulatorOperations;
     if (operations.has(boot.deviceId) || deviceAttended(boot.deviceId, lanes, sessions)) {
       unattendedSince.delete(boot.deviceId);
