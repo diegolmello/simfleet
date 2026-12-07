@@ -2,7 +2,8 @@ import net from "node:net";
 
 const EMULATOR_SERIAL = /^emulator-(\d+)$/;
 
-type ClaimListing = { data?: { claims?: { device?: { id?: unknown } }[] } };
+type ClaimListing = { data?: { claims?: unknown } };
+type Claim = { device?: { id?: unknown } };
 
 function parseClaimListing(output: string): ClaimListing {
   try {
@@ -15,7 +16,8 @@ function parseClaimListing(output: string): ClaimListing {
 export function claimedEmulatorConsolePorts(claimListings: string[]): number[] {
   const ports = new Set<number>();
   for (const listing of claimListings) {
-    for (const claim of parseClaimListing(listing).data?.claims || []) {
+    const claims = parseClaimListing(listing).data?.claims;
+    for (const claim of Array.isArray(claims) ? (claims as Claim[]) : []) {
       const serial = claim.device?.id;
       const match = typeof serial === "string" ? serial.match(EMULATOR_SERIAL) : null;
       if (match) ports.add(Number(match[1]));

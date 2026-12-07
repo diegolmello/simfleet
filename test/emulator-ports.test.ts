@@ -55,9 +55,9 @@ describe("holding ports", () => {
 
   test("return while another process keeps a connection to a held port open", async () => {
     const port = await freePort();
-    let client: ReturnType<typeof Bun.spawn> | undefined;
+    let client: { kill(): void } | undefined;
     const holding = holdingPorts([port], async () => {
-      client = Bun.spawn(
+      const connected = Bun.spawn(
         [
           process.execPath,
           "-e",
@@ -65,7 +65,8 @@ describe("holding ports", () => {
         ],
         { stdout: "pipe" },
       );
-      const reader = (client.stdout as ReadableStream<Uint8Array>).getReader();
+      client = connected;
+      const reader = connected.stdout.getReader();
       await reader.read();
       reader.releaseLock();
       return "booted";

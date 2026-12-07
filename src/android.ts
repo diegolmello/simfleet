@@ -151,12 +151,13 @@ async function agentDeviceClaimedConsolePorts(): Promise<number[]> {
   const status = ["device", "status", "--platform", "android", "--json"];
   const listings = await Promise.all(
     [status, [...status, "--stale"]].map((args) =>
-      run(agentDevice, args, { timeoutMs: 10_000 }).catch(() => ({ stdout: "", stderr: "", exitCode: 1 })),
+      run(agentDevice, args, { timeoutMs: 10_000 }).then(
+        (listing) => listing.stdout,
+        () => "",
+      ),
     ),
   );
-  return claimedEmulatorConsolePorts(
-    listings.filter((listing) => listing.exitCode === 0).map((listing) => listing.stdout),
-  );
+  return claimedEmulatorConsolePorts(listings);
 }
 
 function sdkDirectory(): string | null {
@@ -449,12 +450,23 @@ async function requireInstalledAvd(avd: string): Promise<InstalledAvd> {
   return installed;
 }
 
+async function liveEmulatorFor(adbPath: string, avd: string): Promise<RunningEmulator | null> {
+  return (await runningEmulators(adbPath)).find((candidate) => candidate.avd === avd) || null;
+}
+
 export async function serialForAvd(avd: string): Promise<string | null> {
   const toolchain = await toolchainOrThrow();
-  const live = (await runningEmulators(toolchain.adbPath)).find(
-    (candidate) => candidate.avd === avd,
-  );
-  return live?.serial || null;
+  return (await liveEmulatorFor(toolchain.adbPath, avd))?.serial || null;
+}
+
+export function emulatorStopCommand(
+  live: Pick<RunningEmulator, "serial" | "adbState">,
+  adbPath: string,
+  avdslimPath: string | null,
+): [string, string[]] {
+  return live.adbState === "device" && avdslimPath
+    ? [avdslimPath, ["stop", live.serial, "-f"]]
+    : [adbPath, ["-s", live.serial, "emu", "kill"]];
 }
 
 export async function requireSerial(avd: string): Promise<{ adbPath: string; serial: string }> {
@@ -509,7 +521,8 @@ export async function emulatorAction(
 ): Promise<void> {
   await requireInstalledAvd(avd);
   const toolchain = await toolchainOrThrow();
-  const serial = await serialForAvd(avd);
+  const live = await liveEmulatorFor(toolchain.adbPath, avd);
+  const serial = live?.serial || null;
 
   if (action === "tune") {
     if (serial) throw new DeviceStateError(`Shut down ${avd} before tuning its config.ini`);
@@ -519,10 +532,9 @@ export async function emulatorAction(
   }
 
   if (action === "shutdown") {
-    if (!serial) return;
-    const result = toolchain.avdslim.path
-      ? await run(toolchain.avdslim.path, ["stop", serial, "-f"], { timeoutMs: 30_000 })
-      : await adb(toolchain.adbPath, ["-s", serial, "emu", "kill"], 30_000);
+    if (!live) return;
+    const [stopper, stopArgs] = emulatorStopCommand(live, toolchain.adbPath, toolchain.avdslim.path);
+    const result = await run(stopper, stopArgs, { timeoutMs: 30_000 });
     if (result.exitCode !== 0) throw commandError(result, "Emulator shutdown failed");
     return;
   }

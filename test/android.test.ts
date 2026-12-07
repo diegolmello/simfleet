@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isAvdName, parseUiAutomatorXml, withDebugHttpHost } from "../src/android";
+import { emulatorStopCommand, isAvdName, parseUiAutomatorXml, withDebugHttpHost } from "../src/android";
 import { androidPackageFor, projectBundleEnv } from "../src/config";
 
 describe("android support", () => {
@@ -17,6 +17,27 @@ describe("android support", () => {
       clickable: true,
       bounds: { x: 40, y: 2000, width: 1000, height: 140 },
     });
+  });
+
+  test("stops an online emulator through avdslim", () => {
+    expect(emulatorStopCommand({ serial: "emulator-5556", adbState: "device" }, "/bin/adb", "/bin/avdslim")).toEqual([
+      "/bin/avdslim",
+      ["stop", "emulator-5556", "-f"],
+    ]);
+  });
+
+  test("stops an offline emulator through its console, which avdslim cannot see", () => {
+    expect(emulatorStopCommand({ serial: "emulator-5554", adbState: "offline" }, "/bin/adb", "/bin/avdslim")).toEqual([
+      "/bin/adb",
+      ["-s", "emulator-5554", "emu", "kill"],
+    ]);
+  });
+
+  test("stops an emulator through its console when avdslim is not installed", () => {
+    expect(emulatorStopCommand({ serial: "emulator-5556", adbState: "device" }, "/bin/adb", null)).toEqual([
+      "/bin/adb",
+      ["-s", "emulator-5556", "emu", "kill"],
+    ]);
   });
 
   test("accepts AVD names and rejects path-like identifiers", () => {
