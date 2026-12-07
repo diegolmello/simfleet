@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { Subprocess } from "bun";
 import net from "node:net";
 import { claimedEmulatorConsolePorts, holdingPorts } from "../src/emulator-ports";
 
@@ -33,7 +34,12 @@ describe("agent-device claimed emulator ports", () => {
   });
 
   test("ignore physical devices and output that is not a claim listing", () => {
-    expect(claimedEmulatorConsolePorts([claimStatus("R58M94WMKBW"), "", "not json", "{}"])).toEqual([]);
+    expect(claimedEmulatorConsolePorts([claimStatus("R58M94WMKBW"), "", "not json", "{}", "null"])).toEqual([]);
+  });
+
+  test("skip null claims and keep reading the rest", () => {
+    const listing = JSON.stringify({ data: { claims: [null, { device: { id: "emulator-5560" } }] } });
+    expect(claimedEmulatorConsolePorts([listing])).toEqual([5560]);
   });
 });
 
@@ -55,7 +61,7 @@ describe("holding ports", () => {
 
   test("return while another process keeps a connection to a held port open", async () => {
     const port = await freePort();
-    let client: { kill(): void } | undefined;
+    let client: Subprocess | undefined;
     const holding = holdingPorts([port], async () => {
       const connected = Bun.spawn(
         [

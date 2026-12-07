@@ -471,9 +471,7 @@ export function emulatorStopCommand(
 
 export async function requireSerial(avd: string): Promise<{ adbPath: string; serial: string }> {
   const toolchain = await toolchainOrThrow();
-  const live = (await runningEmulators(toolchain.adbPath)).find(
-    (candidate) => candidate.avd === avd,
-  );
+  const live = await liveEmulatorFor(toolchain.adbPath, avd);
   if (!live || live.adbState !== "device") {
     throw new DeviceStateError(`Emulator ${avd} is not running; boot it first`);
   }
@@ -483,11 +481,20 @@ export async function requireSerial(avd: string): Promise<{ adbPath: string; ser
 async function waitForBoot(adbPath: string, avd: string, timeoutMs: number): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const live = (await runningEmulators(adbPath)).find((candidate) => candidate.avd === avd);
+    const live = await liveEmulatorFor(adbPath, avd);
     if (live?.bootCompleted) return live.serial;
     await new Promise((resolve) => setTimeout(resolve, 2_000));
   }
   throw new Error(`Emulator ${avd} did not finish booting within ${Math.round(timeoutMs / 1000)}s`);
+}
+
+async function waitForExit(adbPath: string, avd: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!(await liveEmulatorFor(adbPath, avd))) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(`Emulator ${avd} did not exit within ${Math.round(timeoutMs / 1000)}s`);
 }
 
 function commandError(
@@ -536,6 +543,7 @@ export async function emulatorAction(
     const [stopper, stopArgs] = emulatorStopCommand(live, toolchain.adbPath, toolchain.avdslim.path);
     const result = await run(stopper, stopArgs, { timeoutMs: 30_000 });
     if (result.exitCode !== 0) throw commandError(result, "Emulator shutdown failed");
+    await waitForExit(toolchain.adbPath, avd, 10_000);
     return;
   }
 
