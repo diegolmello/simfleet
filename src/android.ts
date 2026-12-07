@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { FRAMEWORK, PROJECT_CONFIG, androidPackageFor, getVariant } from "./config";
+import { claimedEmulatorConsolePorts, holdingPorts } from "./emulator-ports";
 import type { FleetSession } from "./state";
 import { run } from "./system";
 
@@ -142,6 +143,18 @@ function which(binary: string): string | null {
     }
   }
   return null;
+}
+
+async function agentDeviceClaimedConsolePorts(): Promise<number[]> {
+  const agentDevice = process.env.AGENT_DEVICE_BIN || which("agent-device");
+  if (!agentDevice) return [];
+  const status = ["device", "status", "--platform", "android", "--json"];
+  const listings = await Promise.all(
+    [status, [...status, "--stale"]].map((args) => run(agentDevice, args, { timeoutMs: 10_000 })),
+  );
+  return claimedEmulatorConsolePorts(
+    listings.filter((listing) => listing.exitCode === 0).map((listing) => listing.stdout),
+  );
 }
 
 function sdkDirectory(): string | null {
@@ -540,7 +553,9 @@ export async function emulatorAction(
   if (options.headless !== false) args.push("--headless");
   if (options.cold) args.push("--cold");
   if (options.stock) args.push("--no-slim");
-  const started = await run(avdslim, args, { timeoutMs: 420_000 });
+  const started = await holdingPorts(await agentDeviceClaimedConsolePorts(), () =>
+    run(avdslim, args, { timeoutMs: 420_000 }),
+  );
   if (started.exitCode !== 0) throw commandError(started, "avdslim start failed");
   // `avdslim start` exits 0 when a slow boot outlives its own wait, so the
   // fleet confirms boot and slim state itself.

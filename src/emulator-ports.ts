@@ -1,0 +1,54 @@
+import net from "node:net";
+
+/**
+ * An emulator's serial is emulator-<console port>, and avdslim boots onto the
+ * lowest console port it can bind on 127.0.0.1. Holding a port while avdslim
+ * starts keeps the new emulator off that serial.
+ */
+
+const EMULATOR_SERIAL = /^emulator-(\d+)$/;
+
+type ClaimListing = { data?: { claims?: { device?: { id?: unknown } }[] } };
+
+function parseClaimListing(output: string): ClaimListing {
+  try {
+    return JSON.parse(output) as ClaimListing;
+  } catch {
+    return {};
+  }
+}
+
+export function claimedEmulatorConsolePorts(claimListings: string[]): number[] {
+  const ports = new Set<number>();
+  for (const listing of claimListings) {
+    for (const claim of parseClaimListing(listing).data?.claims || []) {
+      const serial = claim.device?.id;
+      const match = typeof serial === "string" ? serial.match(EMULATOR_SERIAL) : null;
+      if (match) ports.add(Number(match[1]));
+    }
+  }
+  return [...ports];
+}
+
+function listenIfFree(port: number): Promise<net.Server | null> {
+  const server = net.createServer();
+  return new Promise((resolve) => {
+    server.once("error", () => resolve(null));
+    server.listen({ host: "127.0.0.1", port, exclusive: true }, () => resolve(server));
+  });
+}
+
+function close(server: net.Server): Promise<void> {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+export async function holdingPorts<T>(ports: number[], work: () => Promise<T>): Promise<T> {
+  const held = (await Promise.all(ports.map(listenIfFree))).filter(
+    (server): server is net.Server => server !== null,
+  );
+  try {
+    return await work();
+  } finally {
+    await Promise.all(held.map(close));
+  }
+}
