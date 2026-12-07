@@ -26,6 +26,21 @@ describe("reapable devices", () => {
     ]);
   });
 
+  test("include an offline pool emulator, which adb lists but cannot drive", () => {
+    const devices = [
+      { id: "Pixel_API_36_Play", name: "Pixel_API_36_Play", state: "Offline", platform: "android" as const },
+    ];
+    expect(reapableDevices([], devices, lanes)).toEqual([{ deviceId: "Pixel_API_36_Play", platform: "android" }]);
+  });
+
+  test("leave out booting pool emulators and offline emulators outside the pools", () => {
+    const devices = [
+      { id: "Pixel_API_36_Play", name: "Pixel_API_36_Play", state: "Booting", platform: "android" as const },
+      { id: "Pixel_Other", name: "Pixel_Other", state: "Offline", platform: "android" as const },
+    ];
+    expect(reapableDevices([], devices, lanes)).toEqual([]);
+  });
+
   test("leave out shut down pool devices and booted devices outside the pools", () => {
     const devices = [
       { id: "UDID-1", name: "iPhone 17 (simfleet 1)", state: "Shutdown", platform: "ios" as const },
