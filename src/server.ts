@@ -1294,7 +1294,12 @@ async function shutDownUnattendedDevices(): Promise<void> {
   const sessions = getAgentSessions();
   const lanes = loadState().sessions;
   const devices = await bootedDevices();
-  for (const boot of reapableDevices(fleetBoots(), devices, PROJECT_CONFIG.lanes)) {
+  const reapable = reapableDevices(fleetBoots(), devices, PROJECT_CONFIG.lanes);
+  const reapableIds = new Set(reapable.map((boot) => boot.deviceId));
+  for (const deviceId of unattendedSince.keys()) {
+    if (!reapableIds.has(deviceId)) unattendedSince.delete(deviceId);
+  }
+  for (const boot of reapable) {
     const operations = boot.platform === "android" ? emulatorOperations : simulatorOperations;
     if (operations.has(boot.deviceId) || deviceAttended(boot.deviceId, lanes, sessions)) {
       unattendedSince.delete(boot.deviceId);

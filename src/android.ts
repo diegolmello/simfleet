@@ -3,8 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { FRAMEWORK, PROJECT_CONFIG, androidPackageFor, getVariant } from "./config";
+import { claimedEmulatorConsolePorts, holdingPorts } from "./emulator-ports";
 import type { FleetSession } from "./state";
-import { run } from "./system";
+import { getProcesses, run } from "./system";
 
 /**
  * Android emulator support. AVD names are the stable device identifiers (a
@@ -142,6 +143,21 @@ function which(binary: string): string | null {
     }
   }
   return null;
+}
+
+async function agentDeviceClaimedConsolePorts(): Promise<number[]> {
+  const agentDevice = process.env.AGENT_DEVICE_BIN || which("agent-device");
+  if (!agentDevice) return [];
+  const status = ["device", "status", "--platform", "android", "--json"];
+  const listings = await Promise.all(
+    [status, [...status, "--stale"]].map((args) =>
+      run(agentDevice, args, { timeoutMs: 10_000 }).then(
+        (listing) => listing.stdout,
+        () => "",
+      ),
+    ),
+  );
+  return claimedEmulatorConsolePorts(listings);
 }
 
 function sdkDirectory(): string | null {
@@ -434,19 +450,28 @@ async function requireInstalledAvd(avd: string): Promise<InstalledAvd> {
   return installed;
 }
 
+async function liveEmulatorFor(adbPath: string, avd: string): Promise<RunningEmulator | null> {
+  return (await runningEmulators(adbPath)).find((candidate) => candidate.avd === avd) || null;
+}
+
 export async function serialForAvd(avd: string): Promise<string | null> {
   const toolchain = await toolchainOrThrow();
-  const live = (await runningEmulators(toolchain.adbPath)).find(
-    (candidate) => candidate.avd === avd,
-  );
-  return live?.serial || null;
+  return (await liveEmulatorFor(toolchain.adbPath, avd))?.serial || null;
+}
+
+export function emulatorStopCommand(
+  live: Pick<RunningEmulator, "serial" | "adbState">,
+  adbPath: string,
+  avdslimPath: string | null,
+): [string, string[]] {
+  return live.adbState === "device" && avdslimPath
+    ? [avdslimPath, ["stop", live.serial, "-f"]]
+    : [adbPath, ["-s", live.serial, "emu", "kill"]];
 }
 
 export async function requireSerial(avd: string): Promise<{ adbPath: string; serial: string }> {
   const toolchain = await toolchainOrThrow();
-  const live = (await runningEmulators(toolchain.adbPath)).find(
-    (candidate) => candidate.avd === avd,
-  );
+  const live = await liveEmulatorFor(toolchain.adbPath, avd);
   if (!live || live.adbState !== "device") {
     throw new DeviceStateError(`Emulator ${avd} is not running; boot it first`);
   }
@@ -456,11 +481,20 @@ export async function requireSerial(avd: string): Promise<{ adbPath: string; ser
 async function waitForBoot(adbPath: string, avd: string, timeoutMs: number): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const live = (await runningEmulators(adbPath)).find((candidate) => candidate.avd === avd);
+    const live = await liveEmulatorFor(adbPath, avd);
     if (live?.bootCompleted) return live.serial;
     await new Promise((resolve) => setTimeout(resolve, 2_000));
   }
   throw new Error(`Emulator ${avd} did not finish booting within ${Math.round(timeoutMs / 1000)}s`);
+}
+
+export async function waitForEmulatorExit(avd: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!qemuProcessFor(await getProcesses(), avd)) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(`Emulator ${avd} did not exit within ${Math.round(timeoutMs / 1000)}s`);
 }
 
 function commandError(
@@ -494,7 +528,8 @@ export async function emulatorAction(
 ): Promise<void> {
   await requireInstalledAvd(avd);
   const toolchain = await toolchainOrThrow();
-  const serial = await serialForAvd(avd);
+  const live = await liveEmulatorFor(toolchain.adbPath, avd);
+  const serial = live?.serial || null;
 
   if (action === "tune") {
     if (serial) throw new DeviceStateError(`Shut down ${avd} before tuning its config.ini`);
@@ -504,11 +539,11 @@ export async function emulatorAction(
   }
 
   if (action === "shutdown") {
-    if (!serial) return;
-    const result = toolchain.avdslim.path
-      ? await run(toolchain.avdslim.path, ["stop", serial, "-f"], { timeoutMs: 30_000 })
-      : await adb(toolchain.adbPath, ["-s", serial, "emu", "kill"], 30_000);
+    if (!live) return;
+    const [stopper, stopArgs] = emulatorStopCommand(live, toolchain.adbPath, toolchain.avdslim.path);
+    const result = await run(stopper, stopArgs, { timeoutMs: 30_000 });
     if (result.exitCode !== 0) throw commandError(result, "Emulator shutdown failed");
+    await waitForEmulatorExit(avd, 10_000);
     return;
   }
 
@@ -540,7 +575,9 @@ export async function emulatorAction(
   if (options.headless !== false) args.push("--headless");
   if (options.cold) args.push("--cold");
   if (options.stock) args.push("--no-slim");
-  const started = await run(avdslim, args, { timeoutMs: 420_000 });
+  const started = await holdingPorts(await agentDeviceClaimedConsolePorts(), () =>
+    run(avdslim, args, { timeoutMs: 420_000 }),
+  );
   if (started.exitCode !== 0) throw commandError(started, "avdslim start failed");
   // `avdslim start` exits 0 when a slow boot outlives its own wait, so the
   // fleet confirms boot and slim state itself.

@@ -8,6 +8,8 @@ export type ReapableDevice = { deviceId: string; platform: DevicePlatform };
 
 export type PlatformDevice = LaneDeviceCandidate & { platform: DevicePlatform };
 
+const REAPABLE_STATES = new Set(["Booted", "Offline"]);
+
 export function reapableDevices(
   fleetBoots: FleetBoot[],
   devices: PlatformDevice[],
@@ -17,7 +19,7 @@ export function reapableDevices(
     fleetBoots.map(({ deviceId, platform }) => [deviceId, { deviceId, platform }]),
   );
   for (const device of devices) {
-    if (device.state !== "Booted" || poolKindOf(lanes, device.platform, device.name) === null) continue;
+    if (!REAPABLE_STATES.has(device.state) || poolKindOf(lanes, device.platform, device.name) === null) continue;
     if (!reapable.has(device.id)) reapable.set(device.id, { deviceId: device.id, platform: device.platform });
   }
   return [...reapable.values()];

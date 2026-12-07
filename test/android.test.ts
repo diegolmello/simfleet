@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { isAvdName, parseUiAutomatorXml, withDebugHttpHost } from "../src/android";
+import {
+  emulatorStopCommand,
+  isAvdName,
+  parseUiAutomatorXml,
+  waitForEmulatorExit,
+  withDebugHttpHost,
+} from "../src/android";
 import { androidPackageFor, projectBundleEnv } from "../src/config";
 
 describe("android support", () => {
@@ -17,6 +23,36 @@ describe("android support", () => {
       clickable: true,
       bounds: { x: 40, y: 2000, width: 1000, height: 140 },
     });
+  });
+
+  test("stops an online emulator through avdslim", () => {
+    expect(emulatorStopCommand({ serial: "emulator-5556", adbState: "device" }, "/bin/adb", "/bin/avdslim")).toEqual([
+      "/bin/avdslim",
+      ["stop", "emulator-5556", "-f"],
+    ]);
+  });
+
+  test("stops an offline emulator through its console, which avdslim cannot see", () => {
+    expect(emulatorStopCommand({ serial: "emulator-5554", adbState: "offline" }, "/bin/adb", "/bin/avdslim")).toEqual([
+      "/bin/adb",
+      ["-s", "emulator-5554", "emu", "kill"],
+    ]);
+  });
+
+  test("stops an emulator through its console when avdslim is not installed", () => {
+    expect(emulatorStopCommand({ serial: "emulator-5556", adbState: "device" }, "/bin/adb", null)).toEqual([
+      "/bin/adb",
+      ["-s", "emulator-5556", "emu", "kill"],
+    ]);
+  });
+
+  test("waits for the emulator process, not its console, to exit", async () => {
+    const avd = `Exit_Test_${process.pid}`;
+    const emulator = Bun.spawn(["bash", "-c", `exec -a "qemu-system-aarch64 -avd ${avd} -port 5999" sleep 30`]);
+    await expect(waitForEmulatorExit(avd, 1_000)).rejects.toThrow(`Emulator ${avd} did not exit within 1s`);
+    const exited = waitForEmulatorExit(avd, 10_000);
+    emulator.kill();
+    await expect(exited).resolves.toBeUndefined();
   });
 
   test("accepts AVD names and rejects path-like identifiers", () => {
