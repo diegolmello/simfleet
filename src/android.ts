@@ -150,7 +150,9 @@ async function agentDeviceClaimedConsolePorts(): Promise<number[]> {
   if (!agentDevice) return [];
   const status = ["device", "status", "--platform", "android", "--json"];
   const listings = await Promise.all(
-    [status, [...status, "--stale"]].map((args) => run(agentDevice, args, { timeoutMs: 10_000 })),
+    [status, [...status, "--stale"]].map((args) =>
+      run(agentDevice, args, { timeoutMs: 10_000 }).catch(() => ({ stdout: "", stderr: "", exitCode: 1 })),
+    ),
   );
   return claimedEmulatorConsolePorts(
     listings.filter((listing) => listing.exitCode === 0).map((listing) => listing.stdout),

@@ -13,7 +13,7 @@ async function canListen(port: number): Promise<boolean> {
   const server = net.createServer();
   return new Promise((resolve) => {
     server.once("error", () => resolve(false));
-    server.listen({ host: "127.0.0.1", port, exclusive: true }, () => server.close(() => resolve(true)));
+    server.listen({ host: "127.0.0.1", port }, () => server.close(() => resolve(true)));
   });
 }
 
@@ -53,9 +53,34 @@ describe("holding ports", () => {
     await new Promise((resolve) => taken.close(resolve));
   });
 
+  test("return while another process keeps a connection to a held port open", async () => {
+    const port = await freePort();
+    let client: ReturnType<typeof Bun.spawn> | undefined;
+    const holding = holdingPorts([port], async () => {
+      client = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `require("node:net").connect(${port}, "127.0.0.1", () => console.log("connected")); setInterval(() => {}, 1000);`,
+        ],
+        { stdout: "pipe" },
+      );
+      const reader = (client.stdout as ReadableStream<Uint8Array>).getReader();
+      await reader.read();
+      reader.releaseLock();
+      return "booted";
+    });
+    const outcome = await Promise.race([
+      holding,
+      new Promise((resolve) => setTimeout(() => resolve("still holding"), 3_000)),
+    ]);
+    client?.kill();
+    expect(outcome).toBe("booted");
+  });
+
   test("free the ports when the work fails", async () => {
     const port = await freePort();
-    await expect(holdingPorts([port], async () => Promise.reject(new Error("boot failed")))).rejects.toThrow(
+    await expect(holdingPorts([port], () => Promise.reject(new Error("boot failed")))).rejects.toThrow(
       "boot failed",
     );
     expect(await canListen(port)).toBe(true);

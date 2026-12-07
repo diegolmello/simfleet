@@ -1,11 +1,5 @@
 import net from "node:net";
 
-/**
- * An emulator's serial is emulator-<console port>, and avdslim boots onto the
- * lowest console port it can bind on 127.0.0.1. Holding a port while avdslim
- * starts keeps the new emulator off that serial.
- */
-
 const EMULATOR_SERIAL = /^emulator-(\d+)$/;
 
 type ClaimListing = { data?: { claims?: { device?: { id?: unknown } }[] } };
@@ -31,10 +25,10 @@ export function claimedEmulatorConsolePorts(claimListings: string[]): number[] {
 }
 
 function listenIfFree(port: number): Promise<net.Server | null> {
-  const server = net.createServer();
+  const server = net.createServer((socket) => socket.destroy());
   return new Promise((resolve) => {
     server.once("error", () => resolve(null));
-    server.listen({ host: "127.0.0.1", port, exclusive: true }, () => resolve(server));
+    server.listen({ host: "127.0.0.1", port }, () => resolve(server));
   });
 }
 
@@ -42,6 +36,11 @@ function close(server: net.Server): Promise<void> {
   return new Promise((resolve) => server.close(() => resolve()));
 }
 
+/**
+ * An emulator's serial is emulator-<console port>, and avdslim boots onto the
+ * lowest console port it can bind on 127.0.0.1, so holding a port keeps the
+ * emulator that `work` starts off that serial.
+ */
 export async function holdingPorts<T>(ports: number[], work: () => Promise<T>): Promise<T> {
   const held = (await Promise.all(ports.map(listenIfFree))).filter(
     (server): server is net.Server => server !== null,
