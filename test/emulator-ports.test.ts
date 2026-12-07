@@ -37,6 +37,10 @@ describe("agent-device claimed emulator ports", () => {
     expect(claimedEmulatorConsolePorts([claimStatus("R58M94WMKBW"), "", "not json", "{}", "null"])).toEqual([]);
   });
 
+  test("skip serials whose number is not a TCP port", () => {
+    expect(claimedEmulatorConsolePorts([claimStatus("emulator-99999", "emulator-0", "emulator-5560")])).toEqual([5560]);
+  });
+
   test("skip null claims and keep reading the rest", () => {
     const listing = JSON.stringify({ data: { claims: [null, { device: { id: "emulator-5560" } }] } });
     expect(claimedEmulatorConsolePorts([listing])).toEqual([5560]);

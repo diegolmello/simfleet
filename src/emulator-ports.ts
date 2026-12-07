@@ -1,6 +1,7 @@
 import net from "node:net";
 
 const EMULATOR_SERIAL = /^emulator-(\d+)$/;
+const MAX_TCP_PORT = 65_535;
 
 type ClaimListing = { data?: { claims?: unknown } };
 type Claim = { device?: { id?: unknown } } | null;
@@ -20,7 +21,8 @@ export function claimedEmulatorConsolePorts(claimListings: string[]): number[] {
     for (const claim of Array.isArray(claims) ? (claims as Claim[]) : []) {
       const serial = claim?.device?.id;
       const match = typeof serial === "string" ? serial.match(EMULATOR_SERIAL) : null;
-      if (match) ports.add(Number(match[1]));
+      const port = match ? Number(match[1]) : 0;
+      if (port >= 1 && port <= MAX_TCP_PORT) ports.add(port);
     }
   }
   return [...ports];

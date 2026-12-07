@@ -5,7 +5,7 @@ import path from "node:path";
 import { FRAMEWORK, PROJECT_CONFIG, androidPackageFor, getVariant } from "./config";
 import { claimedEmulatorConsolePorts, holdingPorts } from "./emulator-ports";
 import type { FleetSession } from "./state";
-import { run } from "./system";
+import { getProcesses, run } from "./system";
 
 /**
  * Android emulator support. AVD names are the stable device identifiers (a
@@ -488,10 +488,10 @@ async function waitForBoot(adbPath: string, avd: string, timeoutMs: number): Pro
   throw new Error(`Emulator ${avd} did not finish booting within ${Math.round(timeoutMs / 1000)}s`);
 }
 
-async function waitForExit(adbPath: string, avd: string, timeoutMs: number): Promise<void> {
+export async function waitForEmulatorExit(avd: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (!(await liveEmulatorFor(adbPath, avd))) return;
+    if (!qemuProcessFor(await getProcesses(), avd)) return;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   throw new Error(`Emulator ${avd} did not exit within ${Math.round(timeoutMs / 1000)}s`);
@@ -543,7 +543,7 @@ export async function emulatorAction(
     const [stopper, stopArgs] = emulatorStopCommand(live, toolchain.adbPath, toolchain.avdslim.path);
     const result = await run(stopper, stopArgs, { timeoutMs: 30_000 });
     if (result.exitCode !== 0) throw commandError(result, "Emulator shutdown failed");
-    await waitForExit(toolchain.adbPath, avd, 10_000);
+    await waitForEmulatorExit(avd, 10_000);
     return;
   }
 
