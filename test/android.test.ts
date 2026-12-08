@@ -1,8 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   emulatorStopCommand,
+  installApk,
   isAvdName,
   parseUiAutomatorXml,
+  projectAvdslimArgs,
   waitForEmulatorExit,
   withDebugHttpHost,
 } from "../src/android";
@@ -93,5 +98,58 @@ describe("React Native Metro host pinning", () => {
     expect(withDebugHttpHost('<map>\n<boolean name="a" value="true" />\n</map>', "localhost:8100")).toBe(
       '<map>\n<boolean name="a" value="true" />\n<string name="debug_http_host">localhost:8100</string></map>',
     );
+  });
+});
+
+describe("avdslim project args", () => {
+  test("drop help flags, which avdslim subcommands ignore and run anyway", () => {
+    expect(projectAvdslimArgs(["--keep=com.example", "--help", "-h", "--ram=3072"])).toEqual([
+      "--keep=com.example",
+      "--ram=3072",
+    ]);
+  });
+
+  test("default to no extra args", () => {
+    expect(projectAvdslimArgs(undefined)).toEqual([]);
+  });
+});
+
+describe("APK install", () => {
+  const originalPath = process.env.PATH;
+  afterEach(() => {
+    process.env.PATH = originalPath;
+  });
+
+  function fakeAdb(script: string): string {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet-adb-"));
+    const callLog = path.join(directory, "calls.log");
+    fs.writeFileSync(
+      path.join(directory, "adb"),
+      `#!/bin/bash\necho "$*" >> "${callLog}"\n${script}\n`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${directory}${path.delimiter}${originalPath}`;
+    return callLog;
+  }
+
+  test("replaces an installed copy signed with another key", async () => {
+    const callLog = fakeAdb(`case "$*" in
+  *"install -r"*) echo "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package chat.example signatures do not match]"; exit 1 ;;
+  *) echo "Success" ;;
+esac`);
+    await installApk("emulator-5554", "chat.example", "/builds/app.apk");
+    expect(fs.readFileSync(callLog, "utf8").trim().split("\n")).toEqual([
+      "-s emulator-5554 install -r /builds/app.apk",
+      "-s emulator-5554 uninstall chat.example",
+      "-s emulator-5554 install /builds/app.apk",
+    ]);
+  });
+
+  test("keeps the installed copy when the update fails for another reason", async () => {
+    const callLog = fakeAdb(`echo "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"; exit 1`);
+    await expect(installApk("emulator-5554", "chat.example", "/builds/app.apk")).rejects.toThrow(
+      "INSTALL_FAILED_INSUFFICIENT_STORAGE",
+    );
+    expect(fs.readFileSync(callLog, "utf8")).not.toContain("uninstall");
   });
 });

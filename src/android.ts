@@ -506,12 +506,19 @@ function commandError(
   return new Error(tail || `${fallback} (exit ${result.exitCode})`);
 }
 
+const HELP_FLAGS = new Set(["--help", "-h"]);
+
+/** avdslim subcommands ignore help flags and run, so a forwarded one would boot or slim a device. */
+export function projectAvdslimArgs(configured: string[] = []): string[] {
+  return configured.filter((arg) => !HELP_FLAGS.has(arg));
+}
+
 async function slimAndVerify(avdslim: string, adbPath: string, serial: string): Promise<void> {
   const failures: string[] = [];
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const result = await run(
       avdslim,
-      ["on", serial, ...(PROJECT_CONFIG.android?.avdslimArgs || [])],
+      ["on", serial, ...projectAvdslimArgs(PROJECT_CONFIG.android?.avdslimArgs)],
       { timeoutMs: 180_000 },
     );
     const state = await readAvdSlimState(adbPath, serial);
@@ -566,7 +573,7 @@ export async function emulatorAction(
     return;
   }
 
-  const extraArgs = PROJECT_CONFIG.android?.avdslimArgs || [];
+  const extraArgs = projectAvdslimArgs(PROJECT_CONFIG.android?.avdslimArgs);
   const args = ["start", avd, ...extraArgs];
   // avdslim defaults to 1536 MB, which leaves API 34+ images swapping ~600 MB
   // to zram and janky to drive; 2048 MB keeps them responsive.

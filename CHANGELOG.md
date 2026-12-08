@@ -42,6 +42,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The lane reaper stops Appduct daemons whose worktree or `APPDUCT_STATE_DIR` no longer exists, so a
+  daemon left by a deleted worktree stops holding its ports (such as 8443) for later e2e runs.
+- Help flags (`--help`, `-h`) in `android.avdslimArgs` are dropped: avdslim subcommands ignore them and
+  boot or slim the emulator anyway.
 - Live Android video works with scrcpy 4. scrcpy 4 sends the video size in its own header and moved
   the packet flags, so the dashboard showed a bogus size, received no frames and stayed on
   "Connecting". simfleet now reads both the scrcpy 3 and scrcpy 4 formats, picked by the server's

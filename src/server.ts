@@ -104,6 +104,7 @@ import {
 } from "./native";
 import { createFleetWorktree } from "./worktree";
 import { type PlatformDevice, reapableDevices } from "./unattended";
+import { stopStaleAppductDaemons } from "./appduct";
 import {
   allocatePort,
   browserControlHealthy,
@@ -1222,7 +1223,8 @@ let ownersMissingLastTick = new Set<string>();
 
 /**
  * Lanes whose owning Claude session exited or sat idle past the lease are torn down, device
- * included; dead ownerless lanes are dropped; fleet-booted and pool devices shut down once unattended.
+ * included; dead ownerless lanes are dropped; fleet-booted and pool devices shut down once unattended;
+ * Appduct daemons whose worktree or state directory is gone are stopped.
  */
 async function reapOrphanedLanes(): Promise<void> {
   if (reapingLanes) return;
@@ -1230,6 +1232,7 @@ async function reapOrphanedLanes(): Promise<void> {
   try {
     await stopOrphanedLanes();
     await shutDownUnattendedDevices();
+    await stopOrphanedAppductDaemons();
   } finally {
     reapingLanes = false;
   }
@@ -1262,6 +1265,19 @@ async function stopOrphanedLanes(): Promise<void> {
     );
     await stopLane(lane, reason).catch((error) =>
       console.error("[sim-fleet] lane-reaper failed", lane.id, error),
+    );
+  }
+}
+
+async function stopOrphanedAppductDaemons(): Promise<void> {
+  const stopped = await stopStaleAppductDaemons().catch((error) => {
+    console.error("[sim-fleet] appduct reaper failed", error);
+    return [];
+  });
+  for (const daemon of stopped) {
+    console.info(
+      `${new Date().toISOString()} [sim-fleet] lane-reaper`,
+      JSON.stringify({ event: "appduct-orphaned", ...daemon }),
     );
   }
 }
