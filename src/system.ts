@@ -428,7 +428,7 @@ export async function createSimulator(
   return udid;
 }
 
-async function cwdForPid(pid: number): Promise<string | null> {
+export async function cwdForPid(pid: number): Promise<string | null> {
   const result = await run("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"]);
   const cwdLine = result.stdout.split("\n").find((line) => line.startsWith("n"));
   return cwdLine ? cwdLine.slice(1) : null;

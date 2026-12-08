@@ -26,9 +26,10 @@ simfleet serve                 # dashboard + API on http://127.0.0.1:8790, menu-
 
 Host tools: `brew install mobai-app/tap/simslim baguette watchman` (iOS) and
 `brew tap kdbhalala/avdslim https://github.com/kdbhalala/avdslim.git && brew install avdslim scrcpy`
-plus the Android SDK (Android). Commands run from any checkout or worktree of a project with
-`.sim-fleet/project.json`; simfleet resolves the main checkout. Set `SIM_FLEET_URL` only when the server
-runs at another origin.
+plus the Android SDK (Android). avdslim subcommands ignore `--help` and run (`avdslim start --help`
+boots and slims an emulator): read `avdslim --help` at the top level, or its source. Commands run from
+any checkout or worktree of a project with `.sim-fleet/project.json`; simfleet resolves the main
+checkout. Set `SIM_FLEET_URL` only when the server runs at another origin.
 
 ```bash
 simfleet status                # host RAM, worktrees, lanes, Metros, simulators, emulators, agents
