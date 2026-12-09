@@ -127,8 +127,10 @@ Every new lane therefore starts signed out with default settings: sign in again 
 value is unknown, no network after one retry, a locale it cannot set) is marked unhealthy with its
 causes and the lane takes the next pool device; `lane up` prints `Skipped <device> is unhealthy:
 <causes>` on stderr, and `status`, `sim list` and `emu list` show the device's `unhealthy` causes.
-Lanes skip that device until a human fixes it and runs `simfleet lane up <platform> --device <id>`,
-which checks it again and clears the mark when it passes. Report an unhealthy device to the user with
+An Android device that does not finish booting in time is stopped and marked unhealthy the same
+way, and the lane takes the next pool device. Lanes skip a marked device until a human fixes it and
+runs `simfleet lane up <platform> --device <id>`, which checks it again and clears the mark when it
+passes; a successful `simfleet emu boot <avd>` also clears a boot-timeout mark. Report an unhealthy device to the user with
 its causes; do not try to work around it.
 
 Then install the app on that device if it is missing, and launch it against the lane's Metro:
@@ -150,8 +152,9 @@ the Metro bundling error, "Metro exited", or a timeout.
 - Build natively only through `native plan` / `native ensure <abs-worktree> <deviceId|serial> debug`,
   then `lane launch`. The lane's `deviceId` (iOS) or `serial` (Android) picks the platform.
 - The native fingerprint covers `ios/` or `android/` (tracked and untracked, minus ignored files),
-  root manifests and lockfiles, `patches/`, and the native folders and podspecs of every package.json
-  dependency, workspace packages included. JS never changes it. If `native ensure` still reuses a
+  root manifests and lockfiles, `patches/`, the native folders and podspecs of every package.json
+  dependency, workspace packages included, and the native folders of every Expo local module (each
+  folder under `modules/`, or `expo.autolinking.nativeModulesDir`). JS never changes it. If `native ensure` still reuses a
   build you know is stale, add `--force`: it rebuilds, replaces the cached build, and reports
   `cacheOutcome: "forced"`.
 - iOS: Expo projects are prebuilt first; `framework: "react-native"` projects build the checked-in

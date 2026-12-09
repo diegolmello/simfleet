@@ -98,7 +98,9 @@ function usage(): never {
                                       lease a free pool device + Metro port for this worktree and session;
                                       checks the device and repairs what the last session left (lock screen,
                                       RTL, font scale, locale, network, app data); skips a device it cannot
-                                      repair and reports why; --device picks one pool device (udid or AVD);
+                                      repair or that times out booting, marks it unhealthy (simfleet status
+                                      shows why) and reports it; a later passing check or a successful
+                                      emu boot clears the mark; --device picks one pool device (udid or AVD);
                                       --stock uses an unslimmed device (push, photos, TalkBack, ...);
                                       --tablet uses the (stock) tablet pool; when the pool is full it waits
                                       for a device to free (default ${DEFAULT_LANE_WAIT_SECONDS}s); --export prints

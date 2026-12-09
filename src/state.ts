@@ -53,13 +53,20 @@ export type SlimOptOut = { deviceId: string; platform: DevicePlatform; since: st
 /** A device the fleet booted; once nobody attends it, the fleet shuts it down. */
 export type FleetBoot = { deviceId: string; platform: DevicePlatform; bootedAt: string };
 
-/** A device `lane up` found broken in a way it could not repair; lanes skip it until a check passes. */
+/**
+ * A device `lane up` found broken: a health check it could not repair, or a boot that timed out.
+ * Lanes skip it until a health check passes; a successful boot also clears a boot timeout.
+ */
 export type UnhealthyDevice = {
   deviceId: string;
   platform: DevicePlatform;
   causes: string[];
   since: string;
+  /** Absent on marks recorded before boot timeouts were tracked; those are health checks. */
+  kind?: UnhealthyKind;
 };
+
+export type UnhealthyKind = "health-check" | "boot-timeout";
 
 type FleetState = {
   version: 1;
@@ -113,16 +120,51 @@ export function fleetBoots(): FleetBoot[] {
   return loadState().fleetBoots || [];
 }
 
+export function withUnhealthyMark(
+  entries: UnhealthyDevice[],
+  mark: Omit<UnhealthyDevice, "since">,
+  now = new Date(),
+): UnhealthyDevice[] {
+  const others = entries.filter((entry) => entry.deviceId !== mark.deviceId);
+  return mark.causes.length ? [...others, { ...mark, since: now.toISOString() }] : others;
+}
+
+export function withoutBootTimeout(entries: UnhealthyDevice[], deviceId: string): UnhealthyDevice[] {
+  return entries.filter((entry) => entry.deviceId !== deviceId || entry.kind !== "boot-timeout");
+}
+
 export function recordDeviceHealth(
   deviceId: string,
   platform: DevicePlatform,
   causes: string[],
 ): void {
   updateState((state) => {
-    const others = (state.unhealthyDevices || []).filter((entry) => entry.deviceId !== deviceId);
-    state.unhealthyDevices = causes.length
-      ? [...others, { deviceId, platform, causes, since: new Date().toISOString() }]
-      : others;
+    state.unhealthyDevices = withUnhealthyMark(state.unhealthyDevices || [], {
+      deviceId,
+      platform,
+      causes,
+      kind: "health-check",
+    });
+  });
+}
+
+export function recordBootTimeout(deviceId: string, platform: DevicePlatform, cause: string): void {
+  updateState((state) => {
+    state.unhealthyDevices = withUnhealthyMark(state.unhealthyDevices || [], {
+      deviceId,
+      platform,
+      causes: [cause],
+      kind: "boot-timeout",
+    });
+  });
+}
+
+export function clearBootTimeout(deviceId: string): void {
+  const entries = unhealthyDevices();
+  const cleared = withoutBootTimeout(entries, deviceId);
+  if (cleared.length === entries.length) return;
+  updateState((state) => {
+    state.unhealthyDevices = withoutBootTimeout(state.unhealthyDevices || [], deviceId);
   });
 }
 

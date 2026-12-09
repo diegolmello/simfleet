@@ -73,8 +73,9 @@ when free. Release lanes embed JS and return `port: null`, `metroPid: null`.
   lane, the lane is a release lane, or that worktree already has a lane on the platform.
 - `POST /api/v1/lanes/acquire` (what `lane up` calls) checks a newly picked device before handing it
   out: the job result carries `health` (`healthy`, `causes`, `repaired`, `skipped`) and, when it moved
-  past devices it could not repair, `skippedUnhealthy`. Those devices carry `unhealthy` (`causes`,
-  `since`) in `GET /api/v1/status` until a check on them passes; an explicit `deviceId` re-checks an
+  past devices it could not repair or that timed out booting, `skippedUnhealthy`. Those devices carry
+  `unhealthy` (`causes`, `since`, `kind`: `health-check` or `boot-timeout`) in `GET /api/v1/status`
+  until a check on them passes, or for a boot timeout until the device boots; an explicit `deviceId` re-checks an
   unhealthy device and fails with 409 naming its causes. The result also carries `agentDeviceEnv`,
   the environment that pins agent-device to the lane's device.
 

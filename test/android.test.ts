@@ -6,6 +6,7 @@ import {
   emulatorStopCommand,
   installApk,
   isAvdName,
+  killEmulatorProcess,
   parseUiAutomatorXml,
   projectAvdslimArgs,
   waitForEmulatorExit,
@@ -58,6 +59,31 @@ describe("android support", () => {
     const exited = waitForEmulatorExit(avd, 10_000);
     emulator.kill();
     await expect(exited).resolves.toBeUndefined();
+  });
+
+  test("kills an emulator process that never reached adb", async () => {
+    const avd = `Kill_Test_${process.pid}`;
+    const emulator = Bun.spawn(["bash", "-c", `exec -a "qemu-system-aarch64 -avd ${avd} -port 5997" sleep 30`]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await killEmulatorProcess(avd, 2_000);
+    expect(await emulator.exited).not.toBe(0);
+    await expect(waitForEmulatorExit(avd, 100)).resolves.toBeUndefined();
+  });
+
+  test("escalates to SIGKILL when the emulator ignores SIGTERM", async () => {
+    const avd = `Stubborn_Test_${process.pid}`;
+    const emulator = Bun.spawn([
+      "bash",
+      "-c",
+      `exec -a "qemu-system-aarch64 -avd ${avd} -port 5995" perl -e '$SIG{TERM} = "IGNORE"; sleep 30'`,
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await killEmulatorProcess(avd, 500);
+    expect(emulator.signalCode).toBe("SIGKILL");
+  });
+
+  test("does nothing when no emulator process runs for the AVD", async () => {
+    await expect(killEmulatorProcess(`Absent_${process.pid}`, 100)).resolves.toBeUndefined();
   });
 
   test("accepts AVD names and rejects path-like identifiers", () => {
