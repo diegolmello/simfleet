@@ -42,6 +42,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The native fingerprint covers Expo local modules: the native folders, podspecs and manifests of each
+  module under `modules/` (or `expo.autolinking.nativeModulesDir`). Before, editing a local module's
+  Kotlin or Swift reused a stale cached build, because those modules are autolinked without a
+  package.json dependency.
+- `lane up` stops an Android emulator that does not finish booting in time, marks the AVD unhealthy
+  (`kind: "boot-timeout"`, with the cause and time, shown in `status` and `emu list`) and moves to the
+  next pool device, instead of failing and picking the same AVD on the next run. A later passing health
+  check or a successful `emu boot` clears the mark. Stopping an emulator whose console or adb never came
+  up now ends its process.
 - The lane reaper stops Appduct daemons whose worktree or `APPDUCT_STATE_DIR` no longer exists, so a
   daemon left by a deleted worktree stops holding its ports (such as 8443) for later e2e runs.
 - Help flags (`--help`, `-h`) in `android.avdslimArgs` are dropped: avdslim subcommands ignore them and
