@@ -1115,7 +1115,10 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
     reserve: () => reserveLane(input),
     boot: (session) =>
       input.platform === "android"
-        ? runEmulatorAction("boot", session.simulatorUdid, { headless: true, stock: Boolean(session.stock) })
+        ? runEmulatorAction("boot", session.simulatorUdid, {
+            headless: true,
+            stock: Boolean(session.stock),
+          })
         : runSimulatorAction(session.stock ? "boot-stock" : "boot", session.simulatorUdid),
     release: (session) => stopLane(session, "start-failed"),
     checkHealth: (session) =>
