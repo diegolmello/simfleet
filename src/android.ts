@@ -128,6 +128,8 @@ export class DeviceStateError extends Error {
   readonly status = 409;
 }
 
+export class EmulatorBootTimeoutError extends Error {}
+
 export function isAvdName(value: unknown): value is string {
   return typeof value === "string" && AVD_NAME_PATTERN.test(value);
 }
@@ -485,7 +487,9 @@ async function waitForBoot(adbPath: string, avd: string, timeoutMs: number): Pro
     if (live?.bootCompleted) return live.serial;
     await new Promise((resolve) => setTimeout(resolve, 2_000));
   }
-  throw new Error(`Emulator ${avd} did not finish booting within ${Math.round(timeoutMs / 1000)}s`);
+  throw new EmulatorBootTimeoutError(
+    `Emulator ${avd} did not finish booting within ${Math.round(timeoutMs / 1000)}s`,
+  );
 }
 
 export async function waitForEmulatorExit(avd: string, timeoutMs: number): Promise<void> {
@@ -495,6 +499,26 @@ export async function waitForEmulatorExit(avd: string, timeoutMs: number): Promi
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   throw new Error(`Emulator ${avd} did not exit within ${Math.round(timeoutMs / 1000)}s`);
+}
+
+function signalProcess(pid: number, signal: NodeJS.Signals): boolean {
+  try {
+    process.kill(pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function killEmulatorProcess(avd: string, graceMs = 10_000): Promise<void> {
+  const qemu = qemuProcessFor(await getProcesses(), avd);
+  if (!qemu || !signalProcess(qemu.pid, "SIGTERM")) return;
+  const exitedOnTerm = await waitForEmulatorExit(avd, graceMs).then(
+    () => true,
+    () => false,
+  );
+  if (exitedOnTerm || !signalProcess(qemu.pid, "SIGKILL")) return;
+  await waitForEmulatorExit(avd, 5_000);
 }
 
 function commandError(
@@ -546,11 +570,18 @@ export async function emulatorAction(
   }
 
   if (action === "shutdown") {
-    if (!live) return;
-    const [stopper, stopArgs] = emulatorStopCommand(live, toolchain.adbPath, toolchain.avdslim.path);
-    const result = await run(stopper, stopArgs, { timeoutMs: 30_000 });
-    if (result.exitCode !== 0) throw commandError(result, "Emulator shutdown failed");
-    await waitForEmulatorExit(avd, 10_000);
+    if (live) {
+      const [stopper, stopArgs] = emulatorStopCommand(live, toolchain.adbPath, toolchain.avdslim.path);
+      const result = await run(stopper, stopArgs, { timeoutMs: 30_000 });
+      const exited =
+        result.exitCode === 0 &&
+        (await waitForEmulatorExit(avd, 10_000).then(
+          () => true,
+          () => false,
+        ));
+      if (exited) return;
+    }
+    await killEmulatorProcess(avd);
     return;
   }
 

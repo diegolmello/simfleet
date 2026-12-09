@@ -19,6 +19,8 @@ import {
   saveState,
   sessionPlatform,
   fleetBoots,
+  clearBootTimeout,
+  recordBootTimeout,
   recordDeviceHealth,
   setFleetBooted,
   setSlimOptOut,
@@ -35,6 +37,7 @@ import {
   adbShellFor,
   configureAndLaunchAndroid,
   describeEmulatorUi,
+  EmulatorBootTimeoutError,
   emulatorAction,
   emulatorDefinition,
   emulatorScreenshot,
@@ -88,6 +91,7 @@ import {
   type LaneDeviceCandidate,
   type LaneKind,
 } from "./lanes";
+import { acquireHealthyLane, UnhealthyLaneDeviceError } from "./lane-acquire";
 import { bundleStatus, launchMarker } from "./bundle";
 import { endedLaneMessage, withEndedLane, type LaneEndReason } from "./ended-lanes";
 import { assertDiskFloor } from "./disk";
@@ -567,6 +571,7 @@ async function runEmulatorAction(
   const startedAtMs = Date.now();
   try {
     await operation;
+    if (action === "boot") clearBootTimeout(avd);
     recordSlimIntent(avd, "android", options.stock && action === "boot" ? "boot-stock" : action);
     recordFleetBoot(avd, "android", action);
     console.info(
@@ -1104,48 +1109,31 @@ function failedHealthCheck(session: FleetSession, error: unknown): DeviceHealthR
   };
 }
 
-/**
- * Fleet devices keep whatever the previous session left, so a new lane checks
- * its device and repairs what it can before handing it out. A device it cannot
- * repair is marked unhealthy with its causes and the lane moves to the next one;
- * an explicit deviceId fails instead, and a passing check clears the mark.
- */
 async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>> {
-  const skippedUnhealthy: string[] = [];
-  for (;;) {
-    const reserved = await reserveLane(input);
-    const { session } = reserved;
-    const stock = Boolean(session.stock);
-    if (reserved.needsBoot) {
-      try {
-        if (input.platform === "android") {
-          await runEmulatorAction("boot", session.simulatorUdid, { headless: true, stock });
-        } else {
-          await runSimulatorAction(stock ? "boot-stock" : "boot", session.simulatorUdid);
-        }
-      } catch (error) {
-        await stopLane(session, "start-failed").catch(() => undefined);
-        throw error;
-      }
-    }
-    let health: DeviceHealthReport | null = null;
-    if (!reserved.reused) {
-      health = await checkLaneDeviceHealth(session).catch((error) =>
-        failedHealthCheck(session, error),
-      );
-      recordDeviceHealth(session.simulatorUdid, input.platform, health.causes);
+  const acquired = await acquireHealthyLane({
+    explicitDevice: Boolean(input.deviceId),
+    reserve: () => reserveLane(input),
+    boot: (session) =>
+      input.platform === "android"
+        ? runEmulatorAction("boot", session.simulatorUdid, { headless: true, stock: Boolean(session.stock) })
+        : runSimulatorAction(session.stock ? "boot-stock" : "boot", session.simulatorUdid),
+    release: (session) => stopLane(session, "start-failed"),
+    checkHealth: (session) =>
+      checkLaneDeviceHealth(session).catch((error) => failedHealthCheck(session, error)),
+    recordHealth: (deviceId, causes) => {
+      recordDeviceHealth(deviceId, input.platform, causes);
       invalidateStatus();
-      if (!health.healthy) {
-        await stopLane(session, "start-failed").catch(() => undefined);
-        const unhealthy = `${session.simulatorUdid} is unhealthy: ${health.causes.join("; ")}`;
-        if (input.deviceId) throw new HttpError(`Device ${unhealthy}`, 409);
-        console.warn("[sim-fleet] skipping lane device;", unhealthy);
-        skippedUnhealthy.push(unhealthy);
-        continue;
-      }
-    }
-    return finishLane(input, reserved, health, skippedUnhealthy);
-  }
+    },
+    recordBootTimeout: (deviceId, cause) => {
+      recordBootTimeout(deviceId, input.platform, cause);
+      invalidateStatus();
+    },
+    isBootTimeout: (error) => error instanceof EmulatorBootTimeoutError,
+  }).catch((error) => {
+    if (error instanceof UnhealthyLaneDeviceError) throw new HttpError(error.message, 409);
+    throw error;
+  });
+  return finishLane(input, acquired.reserved, acquired.health, acquired.skippedUnhealthy);
 }
 
 async function finishLane(
