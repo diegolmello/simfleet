@@ -69,8 +69,8 @@ function nativeRunOptions(
   return developerDirectory ? { configuration, developerDirectory } : { configuration };
 }
 
-function xcodeEnvironment(runOptions: NativeContext["runOptions"]): Record<string, string> {
-  return runOptions.developerDirectory ? { DEVELOPER_DIR: runOptions.developerDirectory } : {};
+function xcodeEnvironment(developerDirectory: string | null | undefined): Record<string, string> {
+  return developerDirectory ? { DEVELOPER_DIR: developerDirectory } : {};
 }
 
 function configurationFor(mode: BuildMode): "Debug" | "Release" {
@@ -469,7 +469,7 @@ async function buildNativeShell(
   if (cacheResult) return cacheResult;
   const environment = {
     ...process.env,
-    ...xcodeEnvironment(context.runOptions),
+    ...xcodeEnvironment(context.runOptions.developerDirectory),
     NODE_ENV: mode === "debug" ? "development" : "production",
     ...projectBundleEnv({ environment: "development", mode, port: "embedded" }),
     EXPO_NO_DOTENV: "1",
@@ -560,7 +560,7 @@ export async function createRebundledRelease(
   const expo = path.join(worktreePath, "node_modules", ".bin", "expo");
   const releaseEnvironment = {
     ...process.env,
-    ...xcodeEnvironment(nativeRunOptions("ios", "Release")),
+    ...xcodeEnvironment(projectXcodeDeveloperDirectory()),
     NODE_ENV: "production",
     METRO_PORT: "embedded",
     ...projectBundleEnv({ environment, mode: "release", port: "embedded" }),
