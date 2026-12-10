@@ -5,7 +5,7 @@ const SUBAGENT_NAME_PATTERN = /^[\w.-]{1,40}$/;
 
 export function withSubagent(identity: AgentIdentity, subagent: string | undefined): AgentIdentity {
   if (!subagent) return identity;
-  if (identity.sessionId.includes(SUBAGENT_SEPARATOR)) {
+  if (isSubagent(identity)) {
     throw new Error(
       `SIMFLEET_SUBAGENT needs a session id without "${SUBAGENT_SEPARATOR}", got ${JSON.stringify(identity.sessionId)}`,
     );
@@ -28,7 +28,7 @@ export function subagentName(sessionId: string): string | null {
 }
 
 export function isSubagent(identity: AgentIdentity): boolean {
-  return identity.sessionId.includes(SUBAGENT_SEPARATOR);
+  return subagentName(identity.sessionId) !== null;
 }
 
 export function sameAgent(left: AgentIdentity, right: AgentIdentity): boolean {
@@ -39,6 +39,7 @@ export function controls(caller: AgentIdentity, owner: AgentIdentity): boolean {
   return (
     sameAgent(caller, owner) ||
     (caller.agent === owner.agent &&
-      owner.sessionId.startsWith(`${caller.sessionId}${SUBAGENT_SEPARATOR}`))
+      isSubagent(owner) &&
+      leaseSessionId(owner.sessionId) === caller.sessionId)
   );
 }

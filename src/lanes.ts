@@ -1,10 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { controls, sameAgent } from "./identity";
+import { controls, sameAgent, type AgentIdentity } from "./identity";
 import type { ProjectConfigFile } from "./config";
 import {
   sessionPlatform,
-  type AgentIdentity,
   type DevicePlatform,
   type FleetSession,
 } from "./state";

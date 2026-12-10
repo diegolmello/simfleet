@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   UsageError,
   isHelpRequest,
+  laneUpPrintsShellCode,
   parseLaneEnvArgs,
   parseLaneSwitchArgs,
   parseLaneTargetArgs,
@@ -491,7 +492,9 @@ async function main(): Promise<unknown> {
 
   if (domain === "lane") {
     if (command === "list") return request("/api/v1/lanes");
-    if (command === "up") return rest.includes("--export") ? asShellCode(() => laneUp(rest)) : laneUp(rest);
+    if (command === "up") {
+      return laneUpPrintsShellCode(rest) ? asShellCode(() => laneUp(rest)) : laneUp(rest);
+    }
     if (command === "env") return asShellCode(() => laneEnv(rest));
     if (command === "switch") {
       const { laneId, worktreePath } = parseLaneSwitchArgs(rest, process.cwd());
@@ -503,9 +506,7 @@ async function main(): Promise<unknown> {
     }
     if (command === "down") {
       const identity = callerIdentity();
-      const { lanes } = (await request("/api/v1/lanes")) as {
-        lanes: Array<{ id: string; owner?: AgentIdentity }>;
-      };
+      const { lanes } = (await request("/api/v1/lanes")) as { lanes: ListedLane[] };
       const { laneId } = parseLaneTargetArgs("down", rest);
       const ids = laneId
         ? [laneId]

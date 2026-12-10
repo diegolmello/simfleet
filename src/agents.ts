@@ -5,12 +5,11 @@ import { Database } from "bun:sqlite";
 import {
   loadState,
   updateState,
-  type AgentIdentity,
   type DeviceAttachment,
   type DevicePlatform,
   type FleetSession,
 } from "./state";
-import { leaseSessionId, subagentName } from "./identity";
+import { leaseSessionId, subagentName, type AgentIdentity } from "./identity";
 import { isProcessRunning } from "./system";
 
 /**

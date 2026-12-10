@@ -28,7 +28,6 @@ import {
   endedLane,
   unhealthyDevices,
   updateState,
-  type AgentIdentity,
   type DevicePlatform,
   type FleetSession,
 } from "./state";
@@ -75,7 +74,7 @@ import {
   liveSession,
   releaseAttachment,
 } from "./agents";
-import { sameAgent } from "./identity";
+import { sameAgent, type AgentIdentity } from "./identity";
 import {
   LanePoolFullError,
   agentDeviceEnvironment,
@@ -1024,7 +1023,7 @@ function reserveLane(
       owner: input.owner,
     };
     const existing = activeLanes().find((lane) => sameLaneSlot(laneSlot(lane), slot));
-    if (existing && !(existing.owner && sameAgent(existing.owner, input.owner))) {
+    if (existing && !existing.owner) {
       throw new HttpError(
         `This worktree already has ${input.platform} lane ${existing.id}, which has no owner (started from the dashboard); stop it first`,
         409,
