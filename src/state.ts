@@ -29,7 +29,9 @@ export type FleetSession = {
   tablet?: boolean;
 };
 
-export type AgentIdentity = { agent: string; sessionId: string };
+import type { AgentIdentity } from "./identity";
+
+export type { AgentIdentity };
 
 /**
  * An agent session that claimed or recently drove a device. Touches are

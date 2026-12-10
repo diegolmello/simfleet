@@ -98,4 +98,23 @@ describe("worktree lane", () => {
     expect(() => worktreeLane(lanes, "/work/feature")).toThrow("pass --platform ios|android");
     expect(() => worktreeLane(lanes, "/work/other")).toThrow("run simfleet lane up");
   });
+
+  test("picks the caller's own lane among its subagents' lanes", () => {
+    const me = { agent: "claude", sessionId: "me" };
+    const tester = { agent: "claude", sessionId: "me/tester" };
+    const lanes = [lane({ id: "parent", owner: me }), lane({ id: "tester", owner: tester })];
+    expect(worktreeLane(lanes, "/work/feature", "ios", me).id).toBe("parent");
+    expect(worktreeLane(lanes, "/work/feature", "ios", tester).id).toBe("tester");
+  });
+
+  test("never hands a subagent another owner's lane", () => {
+    const me = { agent: "claude", sessionId: "me" };
+    const lanes = [lane({ id: "parent", owner: me })];
+    expect(() =>
+      worktreeLane(lanes, "/work/feature", "ios", { agent: "claude", sessionId: "me/tester" }),
+    ).toThrow("run simfleet lane up");
+    expect(worktreeLane(lanes, "/work/feature", "ios", { agent: "claude", sessionId: "other" }).id).toBe(
+      "parent",
+    );
+  });
 });

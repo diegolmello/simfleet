@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { sameAgent } from "./agents";
+import { controls, sameAgent } from "./identity";
 import type { ProjectConfigFile } from "./config";
 import type { AgentIdentity, DevicePlatform } from "./state";
 
@@ -139,6 +139,20 @@ export function holdersOtherThan(
   return holders.filter((holder) => !caller || !sameAgent(holder, caller));
 }
 
+/**
+ * A worktree holds one lane per platform for each owner, so a session and each
+ * of its subagents can run the same worktree on separate devices. A lane
+ * without an owner (started from the dashboard) shares the worktree with nobody.
+ */
+export function sameLaneSlot(
+  left: { worktreePath: string; platform: DevicePlatform; owner?: AgentIdentity | null },
+  right: { worktreePath: string; platform: DevicePlatform; owner?: AgentIdentity | null },
+): boolean {
+  if (left.worktreePath !== right.worktreePath || left.platform !== right.platform) return false;
+  if (!left.owner || !right.owner) return true;
+  return sameAgent(left.owner, right.owner);
+}
+
 export function laneStopRefusal(
   laneId: string,
   owner: AgentIdentity | undefined,
@@ -148,7 +162,7 @@ export function laneStopRefusal(
 ): string | null {
   if (fromDashboard) return null;
   if (!caller) return `Stopping lane ${laneId} needs the caller's agent session identity`;
-  if (owner && !sameAgent(caller, owner) && ownerHoldsLease) {
+  if (owner && !controls(caller, owner) && ownerHoldsLease) {
     return `Lane ${laneId} belongs to ${owner.agent}:${owner.sessionId}`;
   }
   return null;

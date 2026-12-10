@@ -13,6 +13,7 @@ import {
   usageFor,
   type LaneTargetArgs,
 } from "./cli-args";
+import { controls, withSubagent, type AgentIdentity } from "./identity";
 import { acquireWhenFree, type LaneAcquireAttempt } from "./lane-wait";
 import {
   laneShellVariables,
@@ -29,7 +30,7 @@ const args = process.argv.slice(2);
  * Identifies the coding-agent session running this CLI so the fleet can show
  * which Claude Code or Codex session is driving each device.
  */
-function callerIdentity(): { agent: string; sessionId: string } | null {
+function sessionIdentity(): AgentIdentity | null {
   const agent = process.env.SIMFLEET_AGENT;
   const sessionId = process.env.SIMFLEET_SESSION_ID;
   if (agent && sessionId) return { agent, sessionId };
@@ -39,6 +40,20 @@ function callerIdentity(): { agent: string; sessionId: string } | null {
   const codexThread = process.env.CODEX_THREAD_ID || process.env.CODEX_SESSION_ID;
   if (codexThread) return { agent: "codex", sessionId: codexThread };
   return null;
+}
+
+function callerIdentity(): AgentIdentity | null {
+  const session = sessionIdentity();
+  return session && withSubagent(session, process.env.SIMFLEET_SUBAGENT);
+}
+
+/** Carries SIMFLEET_SUBAGENT into the export line, so later commands in that shell act as the same subagent. */
+function laneExportLine(connection: LaneConnection): string {
+  const subagent = process.env.SIMFLEET_SUBAGENT;
+  return shellExportLine({
+    ...laneShellVariables(connection),
+    ...(subagent ? { SIMFLEET_SUBAGENT: subagent } : {}),
+  });
 }
 
 function identityHeaders(): Record<string, string> {
@@ -96,6 +111,7 @@ function usage(): never {
   simfleet sim shake <udid>
   simfleet lane up [ios|android] [environment] [--device <id>] [--stock] [--tablet] [--wait <seconds>] [--export]
                                       lease a free pool device + Metro port for this worktree and session;
+                                      a subagent sets SIMFLEET_SUBAGENT=<name> to get a lane of its own;
                                       checks the device and repairs what the last session left (lock screen,
                                       RTL, font scale, locale, network, app data); skips a device it cannot
                                       repair or that times out booting, marks it unhealthy (simfleet status
@@ -110,7 +126,8 @@ function usage(): never {
   simfleet lane switch <laneId> <worktreePath>
                                       keep the lane's device, claim and port; serve another worktree's Metro
                                       on it (then native ensure + lane launch, as printed)
-  simfleet lane down [laneId]         stop this session's lanes (Metro, claim, device it booted)
+  simfleet lane down [laneId]         stop this session's lanes and its subagents' lanes (Metro, claim,
+                                      device it booted); a subagent stops only its own
   simfleet lane list
   simfleet lane launch [laneId] [--wait] [--timeout <seconds>] [--platform ios|android]
                                       (re)start the app on the lane's Metro; --wait blocks until the JS bundle loads
@@ -272,7 +289,7 @@ async function laneUp(rest: string[]): Promise<unknown> {
       ),
   })) as LaneConnection & { skippedUnhealthy?: string[] };
   for (const skipped of acquired.skippedUnhealthy || []) console.error(`Skipped ${skipped}`);
-  const exportLine = shellExportLine(laneShellVariables(acquired));
+  const exportLine = laneExportLine(acquired);
   if (shellExport) return exportLine;
   console.error(exportLine);
   return acquired;
@@ -281,9 +298,9 @@ async function laneUp(rest: string[]): Promise<unknown> {
 async function laneEnv(rest: string[]): Promise<string> {
   const { worktreePath = worktreeRoot(), platform } = parseLaneEnvArgs(rest, process.cwd());
   const { lanes } = (await request("/api/v1/lanes")) as { lanes: ListedLane[] };
-  const lane = worktreeLane(lanes, worktreePath, platform);
+  const lane = worktreeLane(lanes, worktreePath, platform, callerIdentity());
   const connection = (await request(`/api/v1/lanes/${encodeURIComponent(lane.id)}/env`)) as LaneConnection;
-  return shellExportLine(laneShellVariables(connection));
+  return laneExportLine(connection);
 }
 
 async function waitForBundle(laneId: string, timeoutSeconds: number): Promise<unknown> {
@@ -321,7 +338,7 @@ async function getScreenSize(udid: string): Promise<{ width: number; height: num
 async function laneIdFor(target: LaneTargetArgs): Promise<string> {
   if (target.laneId !== undefined) return target.laneId;
   const { lanes } = (await request("/api/v1/lanes")) as { lanes: ListedLane[] };
-  return worktreeLane(lanes, worktreeRoot(), target.platform).id;
+  return worktreeLane(lanes, worktreeRoot(), target.platform, callerIdentity()).id;
 }
 
 async function main(): Promise<unknown> {
@@ -476,18 +493,13 @@ async function main(): Promise<unknown> {
     if (command === "down") {
       const identity = callerIdentity();
       const { lanes } = (await request("/api/v1/lanes")) as {
-        lanes: Array<{ id: string; owner?: { agent: string; sessionId: string } }>;
+        lanes: Array<{ id: string; owner?: AgentIdentity }>;
       };
       const { laneId } = parseLaneTargetArgs("down", rest);
       const ids = laneId
         ? [laneId]
         : lanes
-            .filter(
-              (lane) =>
-                identity &&
-                lane.owner?.agent === identity.agent &&
-                lane.owner.sessionId === identity.sessionId,
-            )
+            .filter((lane) => identity && lane.owner && controls(identity, lane.owner))
             .map((lane) => lane.id);
       const stopped = [];
       for (const id of ids) stopped.push(await post(`/api/v1/lanes/${encodeURIComponent(id)}/stop`));

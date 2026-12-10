@@ -10,6 +10,7 @@ import {
   type DevicePlatform,
   type FleetSession,
 } from "./state";
+import { leaseSessionId, sameAgent, subagentName } from "./identity";
 import { isProcessRunning } from "./system";
 
 /**
@@ -218,9 +219,7 @@ export function releaseAttachment(deviceId: string, agent: string, sessionId: st
   return removed;
 }
 
-export function sameAgent(left: AgentIdentity, right: AgentIdentity): boolean {
-  return left.agent === right.agent && left.sessionId === right.sessionId;
-}
+export { sameAgent };
 
 /**
  * A Claude session holds its lanes and claims while its process runs and it has not sat idle
@@ -228,8 +227,9 @@ export function sameAgent(left: AgentIdentity, right: AgentIdentity): boolean {
  */
 export function agentHoldsLease(identity: AgentIdentity, sessions = getAgentSessions()): boolean {
   if (identity.agent !== "claude") return true;
+  const sessionId = leaseSessionId(identity.sessionId);
   const session = sessions.find(
-    (candidate) => candidate.kind === "claude" && candidate.sessionId === identity.sessionId,
+    (candidate) => candidate.kind === "claude" && candidate.sessionId === sessionId,
   );
   return Boolean(session) && !idlePastLease(session!);
 }
@@ -270,6 +270,33 @@ export function deviceAttended(
   );
 }
 
+function attachmentSession(attachment: DeviceAttachment, sessions: AgentSession[]): AgentSession {
+  const session = sessions.find(
+    (candidate) =>
+      candidate.kind === attachment.agent &&
+      candidate.sessionId === leaseSessionId(attachment.sessionId),
+  );
+  if (!session) {
+    return {
+      kind: attachment.agent as AgentKind,
+      sessionId: attachment.sessionId,
+      title: attachment.note || attachment.sessionId.slice(0, 8),
+      cwd: "",
+      status: null,
+      statusUpdatedAt: null,
+      pid: null,
+      startedAt: null,
+      updatedAt: null,
+    };
+  }
+  const subagent = subagentName(attachment.sessionId);
+  return {
+    ...session,
+    sessionId: attachment.sessionId,
+    title: subagent ? `${session.title} / ${subagent}` : session.title,
+  };
+}
+
 /** Returns agents attached to each device id and prunes expired attachments. */
 export function attributeAgents(
   deviceIds: string[],
@@ -303,22 +330,8 @@ export function attributeAgents(
 
   for (const attachment of live) {
     if (!deviceIds.includes(attachment.deviceId)) continue;
-    const session = sessions.find(
-      (candidate) =>
-        candidate.kind === attachment.agent && candidate.sessionId === attachment.sessionId,
-    );
     add(attachment.deviceId, {
-      ...(session || {
-        kind: attachment.agent as AgentKind,
-        sessionId: attachment.sessionId,
-        title: attachment.note || attachment.sessionId.slice(0, 8),
-        cwd: "",
-        status: null,
-        statusUpdatedAt: null,
-        pid: null,
-        startedAt: null,
-        updatedAt: null,
-      }),
+      ...attachmentSession(attachment, sessions),
       via: attachment.source,
       lastSeenAt: attachment.lastSeenAt,
       note: attachment.note,
