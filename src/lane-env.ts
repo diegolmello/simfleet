@@ -1,5 +1,5 @@
 import path from "node:path";
-import { isSubagent, sameAgent, type AgentIdentity } from "./identity";
+import { controls, isSubagent, sameAgent, type AgentIdentity } from "./identity";
 import type { DevicePlatform } from "./state";
 
 export type LaneConnection = {
@@ -46,7 +46,8 @@ function callerLanes(lanes: ListedLane[], caller: AgentIdentity | null): ListedL
   if (!caller) return lanes;
   const own = lanes.filter((lane) => lane.owner && sameAgent(lane.owner, caller));
   if (own.length || isSubagent(caller)) return own;
-  return lanes;
+  const controlled = lanes.filter((lane) => lane.owner && controls(caller, lane.owner));
+  return controlled.length ? controlled : lanes;
 }
 
 export function worktreeLane(

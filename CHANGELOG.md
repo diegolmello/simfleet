@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 - A subagent gets a lane of its own: with `SIMFLEET_SUBAGENT=<name>` set, `lane up` gives it a device
   no other lane holds, even in its parent's worktree, and `lane env`, `launch`, `wait`, `log`, `stop`
-  and `open-url` find only its lane. The lane lives as long as the parent session. A bare `lane down`
+  and `open-url` find only its lane; from the parent they take its own lane, then its subagents'. The
+  lane lives as long as the parent session. A bare `lane down`
   from the parent also stops its subagents' lanes; a subagent's stops only its own.
 - `ios.xcodePath` in `project.json` names the Xcode that builds the project (the `.app` or its
   `Contents/Developer`). `native ensure` and `native plan` run iOS builds with `DEVELOPER_DIR` set to

@@ -202,7 +202,8 @@ export SIMFLEET_SUBAGENT=ios-login && simfleet lane down <lane-id>
 ```
 
 With a name, `lane up` takes a device no other lane holds, even in the parent's worktree, and
-`lane env`, `launch`, `wait`, `log`, `stop` and `open-url` find only that subagent's lane. The export
+`lane env`, `launch`, `wait`, `log`, `stop` and `open-url` find only that subagent's lane; run from the
+parent without a lane id, they take the parent's own lane, then its subagents' lanes. The export
 line carries `SIMFLEET_SUBAGENT`, so commands after the `eval` in the same shell keep it. The lane lasts
 as long as the parent session. When briefing device subagents, give each a distinct name and the three
 lines above. Each one holds a pool device, so more subagents than pool devices wait in `lane up` for
