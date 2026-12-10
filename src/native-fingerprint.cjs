@@ -308,4 +308,10 @@ function calculateNativeFingerprint({ projectRoot, platform, runOptions = {}, me
   return hash.digest("hex");
 }
 
-module.exports = { calculateNativeFingerprint, nativeInputEntries, nativeInputFiles, readProjectConfig };
+module.exports = {
+  calculateNativeFingerprint,
+  nativeInputEntries,
+  nativeInputFiles,
+  readProjectConfig,
+  xcodeIdentity,
+};
