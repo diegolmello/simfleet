@@ -23,8 +23,8 @@ export async function fetchWithReconnect(
     intervalMs?: number;
   },
 ): Promise<Response> {
-  const deadline = Date.now() + (options.reconnectMs ?? SERVER_RECONNECT_MS);
   let startServer = options.startServer;
+  let deadline: number | null = null;
   for (;;) {
     try {
       return await options.fetch(url, init);
@@ -35,6 +35,7 @@ export async function fetchWithReconnect(
         startServer = null;
         continue;
       }
+      deadline ??= Date.now() + (options.reconnectMs ?? SERVER_RECONNECT_MS);
       if (Date.now() >= deadline) throw error;
       await new Promise((resolve) => setTimeout(resolve, options.intervalMs ?? RECONNECT_INTERVAL_MS));
     }

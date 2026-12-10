@@ -49,6 +49,13 @@ describe("server reconnect", () => {
     expect(calls).toHaveLength(1);
   });
 
+  test("gives a started server the full reconnect window", async () => {
+    const { fetch, calls } = flakyFetch([refused, refused, refused]);
+    const slowStart = () => new Promise<void>((resolve) => setTimeout(resolve, 40));
+    await fetchWithReconnect(url, undefined, { fetch, startServer: slowStart, reconnectMs: 30, intervalMs: 1 });
+    expect(calls).toHaveLength(4);
+  });
+
   test("starts a server it manages once, then retries", async () => {
     const { fetch, calls } = flakyFetch([refused]);
     let starts = 0;
