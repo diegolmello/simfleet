@@ -15,6 +15,7 @@ import {
 } from "./cli-args";
 import { controls, withSubagent, type AgentIdentity } from "./identity";
 import { acquireWhenFree, type LaneAcquireAttempt } from "./lane-wait";
+import { fetchWithReconnect } from "./server-fetch";
 import {
   laneShellVariables,
   shellExportLine,
@@ -186,14 +187,11 @@ async function startServer(): Promise<void> {
   throw new Error(`simfleet serve did not start; see ${path.join(logDirectory, "serve.log")}`);
 }
 
-async function fetchServer(url: URL, init?: RequestInit): Promise<Response> {
-  try {
-    return await fetch(url, init);
-  } catch (error) {
-    if (process.env.SIM_FLEET_URL) throw error;
-    await startServer();
-    return fetch(url, init);
-  }
+function fetchServer(url: URL, init?: RequestInit): Promise<Response> {
+  return fetchWithReconnect(url, init, {
+    fetch,
+    startServer: process.env.SIM_FLEET_URL ? null : startServer,
+  });
 }
 
 async function request(pathname: string, init?: RequestInit): Promise<unknown> {
