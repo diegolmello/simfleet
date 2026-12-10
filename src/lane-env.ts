@@ -42,7 +42,6 @@ export type ListedLane = {
   owner?: AgentIdentity;
 };
 
-/** A caller's own lanes win; a subagent sees only its own, a session also sees the rest. */
 function callerLanes(lanes: ListedLane[], caller: AgentIdentity | null): ListedLane[] {
   if (!caller) return lanes;
   const own = lanes.filter((lane) => lane.owner && sameAgent(lane.owner, caller));

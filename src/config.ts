@@ -235,7 +235,6 @@ export const FLEET_CONFIG = {
   screenshotRefreshMs: 4000,
 } as const;
 
-/** The DEVELOPER_DIR for a configured Xcode path, which may name the .app bundle itself. */
 export function xcodeDeveloperDirectory(xcodePath: string, projectRoot: string): string {
   const resolved = path.resolve(projectRoot, xcodePath.replace(/^~(?=$|\/)/, os.homedir()));
   return resolved.endsWith(".app") ? path.join(resolved, "Contents", "Developer") : resolved;

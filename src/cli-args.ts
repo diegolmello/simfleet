@@ -105,7 +105,6 @@ export function parseNativeEnsureArgs(rest: string[]): NativeEnsureArgs {
   return { worktreePath, deviceId, mode, force: flags.includes("--force") };
 }
 
-/** `lane env` and `lane up --export` print shell code that callers run with eval. */
 export function printsShellCode(argumentList: string[]): boolean {
   const [domain, command, ...rest] = argumentList;
   if (domain !== "lane" || isHelpRequest(argumentList)) return false;

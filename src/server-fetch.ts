@@ -13,10 +13,6 @@ export function retriesConnection(error: unknown, init?: RequestInit): boolean {
   return method === "GET" || method === "HEAD";
 }
 
-/**
- * Rides out a server restart: when the server does not answer, it starts it once
- * (when the CLI manages it) and retries for up to `reconnectMs`.
- */
 export async function fetchWithReconnect(
   url: URL,
   init: RequestInit | undefined,

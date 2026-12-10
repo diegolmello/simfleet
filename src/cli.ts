@@ -50,7 +50,6 @@ function callerIdentity(): AgentIdentity | null {
   return session && withSubagent(session, process.env.SIMFLEET_SUBAGENT);
 }
 
-/** Carries SIMFLEET_SUBAGENT into the export line, so later commands in that shell act as the same subagent. */
 function laneExportLine(connection: LaneConnection): string {
   const subagent = process.env.SIMFLEET_SUBAGENT;
   return shellExportLine({

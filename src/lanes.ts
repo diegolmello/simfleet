@@ -139,11 +139,7 @@ export function holdersOtherThan(
   return holders.filter((holder) => !caller || !sameAgent(holder, caller));
 }
 
-/**
- * A worktree holds one lane per platform for each owner, so a session and each
- * of its subagents can run the same worktree on separate devices. A lane
- * without an owner (started from the dashboard) shares the worktree with nobody.
- */
+/** A lane without an owner (started from the dashboard) shares its worktree with nobody. */
 export function sameLaneSlot(
   left: { worktreePath: string; platform: DevicePlatform; owner?: AgentIdentity | null },
   right: { worktreePath: string; platform: DevicePlatform; owner?: AgentIdentity | null },
