@@ -43,7 +43,7 @@ It takes the first listed device that is shut down and unclaimed, or one this se
 
 stdout stays JSON: `laneId`, `deviceId` (`serial` on Android), `port`, `metroUrl`, `appId` (the iOS bundle identifier or the Android package), and `agentDeviceStateDir`, a directory under the fleet state directory that `lane up` creates and `lane down` removes. stderr also prints one `export` line with `SIMFLEET_LANE_ID`, `SIMFLEET_DEVICE_ID` (`SIMFLEET_SERIAL` on Android), `RCT_METRO_PORT`, `SIMFLEET_APP_ID` and the agent-device pins (`AGENT_DEVICE_STATE_DIR`, `AGENT_DEVICE_PLATFORM`, `AGENT_DEVICE_UDID` or `AGENT_DEVICE_SERIAL`), so every agent-device command for the lane uses its own state.
 
-`--export` prints only that line on stdout, for `eval "$(simfleet lane up ios --export)"`. `simfleet lane env [--worktree <path>] [--platform ios|android]` prints the same line for the lane already up for a worktree (the current one by default) without changing anything; pass `--platform` when the worktree holds an iOS and an Android lane.
+`--export` prints only that line on stdout, for `eval "$(simfleet lane up ios --export)"`. `simfleet lane env [--worktree <path>] [--platform ios|android]` prints the same line for the lane already up for a worktree (the current one by default) without changing anything; pass `--platform` when the worktree holds an iOS and an Android lane. When either command fails, it prints `false` on stdout, so the `eval` fails too instead of exporting nothing.
 
 ```bash
 simfleet lane down <lane-id>            # Metro, port, claim, state dir, and the device the lane booted

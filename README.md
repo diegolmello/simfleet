@@ -178,7 +178,8 @@ to copy or adapt it; list it under `worktrees.skills` in `project.json` so new w
 **Attribution.** The CLI reads `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` and sends it with every
 device request, so the dashboard shows which session touched which device (touches expire after 30
 minutes). Other agents can set `SIMFLEET_AGENT` and `SIMFLEET_SESSION_ID`, or send the
-`x-simfleet-agent` / `x-simfleet-session` headers. `simfleet claim` attaches a session until it releases
+`x-simfleet-agent` / `x-simfleet-session` headers. Subagents share their parent's session id; one that
+needs its own device sets `SIMFLEET_SUBAGENT=<name>` to get lanes and claims of its own. `simfleet claim` attaches a session until it releases
 the device or the Claude session exits.
 
 To make every agent boot slim devices by default even outside simfleet projects, add a line like this
@@ -291,6 +292,7 @@ staging/production never forces a native build. Android lanes are debug-only and
 | `SIM_FLEET_UI_PORT` | `8790` | Dashboard and API port (always bound to 127.0.0.1) |
 | `SIM_FLEET_URL` | `http://127.0.0.1:8790` | Where the CLI, tray, and dashboard dev server find the API |
 | `SIM_FLEET_PROJECT_ROOT` | nearest `.sim-fleet` | Project to serve |
+| `SIM_FLEET_STATE_DIR` | `~/Library/Application Support/<project> Sim Fleet` | Server state folder; a server with its own folder leaves alone devices it did not boot |
 | `SIM_FLEET_TRAY` | `1` | `0` disables the menu-bar icon |
 | `SIM_FLEET_AUTO_SLIM` | `1` | `0` disables auto-slim |
 | `SIM_FLEET_ANDROID_RAM_MB` | `2048` | Guest RAM for emulator boots (unless `avdslimArgs` sets `--ram=`) |

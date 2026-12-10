@@ -83,6 +83,9 @@ simfleet runs against the nearest directory containing `.sim-fleet/project.json`
 }
 ```
 </ParamField>
+<ParamField body="ios" type="object">
+  `xcodePath`: the Xcode that builds this project, as the `.app` path (for example `/Applications/Xcode-26.2.app`) or its `Contents/Developer` directory, relative to the project or starting with `~`. iOS builds from `native ensure` run with `DEVELOPER_DIR` set to it, and its version is part of the native fingerprint, so changing it rebuilds. Without it, builds use the Xcode `xcode-select` picks.
+</ParamField>
 <ParamField body="android" type="object">
   `activity` (launcher activity override) and `avdslimArgs` (extra avdslim flags, for example `["--keep=com.google.android.apps.maps", "--ram=3072"]`).
 </ParamField>

@@ -75,6 +75,19 @@ the HTTP/WebSocket contract.
   single-flight, shared across agents) — never `expo run:ios`, CocoaPods, Xcode, or Gradle directly.
 - Work in existing worktrees. Create one only when asked, via `simfleet worktree create`.
 - Stop only lanes you started; stopping another live session's lane fails with 409.
+- **Test a simfleet branch beside the shared server, never instead of it.** Other sessions' lanes live
+  in the running server; stopping, restarting or replacing it (including its launch agent
+  `dev.simfleet.serve`) ends them. Serve the branch on its own port and state folder, from the app's
+  checkout, and point the CLI at it:
+
+  ```bash
+  SIM_FLEET_UI_PORT=8791 SIM_FLEET_STATE_DIR=<abs-scratch>/simfleet-state bun <abs-simfleet-branch>/bin/simfleet.ts serve --no-tray
+  SIM_FLEET_URL=http://127.0.0.1:8791 bun <abs-simfleet-branch>/bin/simfleet.ts lane up ios --device <id> --export
+  ```
+
+  A server with its own state folder leaves alone every device it did not boot (no auto-slim, no
+  unattended shutdown), but it cannot see the shared server's lanes and claims: pass `--device` with
+  a device that `simfleet status` shows shut down and unclaimed, and `lane down` before stopping it.
 
 ## Run a worktree on a device
 
@@ -84,6 +97,9 @@ One command gives this session a device and a Metro port nobody else holds:
 eval "$(simfleet lane up ios --export)"   # or: android  [environment] [--device <udid|avd>] [--stock] [--tablet] [--wait <seconds>]
 eval "$(simfleet lane env --platform ios)" && agent-device ...   # every later command: shell vars do not persist between tool calls
 ```
+
+When `lane up` or `lane env` fails, it prints `false` on stdout, so the `eval` returns 1 and an `&&`
+chain stops; no `test -n "$SIMFLEET_LANE_ID"` guard is needed.
 
 `--export` prints one line instead of JSON: `export SIMFLEET_LANE_ID=... SIMFLEET_DEVICE_ID=...
 RCT_METRO_PORT=... SIMFLEET_APP_ID=... AGENT_DEVICE_STATE_DIR=... AGENT_DEVICE_PLATFORM=...
@@ -172,6 +188,26 @@ reclaimable caches. Never delete caches to get past it unless the user asks, and
 If launch reports Metro not ready, read `simfleet lane log <lane-id>` and fix the actual Metro error
 while keeping the lease.
 
+### Give each device subagent its own lane
+
+Subagents inherit their parent's session id, so without a name every subagent shares the parent's
+lane and device, and their taps land in each other's runs. A subagent that drives a device sets
+`SIMFLEET_SUBAGENT` to a short name of its own (letters, digits, `.`, `_`, `-`) on every simfleet
+command:
+
+```bash
+export SIMFLEET_SUBAGENT=ios-login && eval "$(simfleet lane up ios --export)"
+export SIMFLEET_SUBAGENT=ios-login && eval "$(simfleet lane env --platform ios)" && agent-device ...
+export SIMFLEET_SUBAGENT=ios-login && simfleet lane down <lane-id>
+```
+
+With a name, `lane up` takes a device no other lane holds, even in the parent's worktree, and
+`lane env`, `launch`, `wait`, `log`, `stop` and `open-url` find only that subagent's lane. The export
+line carries `SIMFLEET_SUBAGENT`, so commands after the `eval` in the same shell keep it. The lane lasts
+as long as the parent session. When briefing device subagents, give each a distinct name and the three
+lines above. Each one holds a pool device, so more subagents than pool devices wait in `lane up` for
+one to free; do not hand-roll sleep loops around it.
+
 ### Compare two worktrees (A/B) on one lane
 
 A lane can move between worktrees without giving up its device, claim, lane id, agent-device state,
@@ -223,7 +259,8 @@ Run `simfleet lane down <lane-id>` as soon as the device is no longer needed, so
 simfleet lane down <lane-id>            # your lane: Metro, port, claim, agent-device state dir, and the device it booted
 ```
 
-Always pass the lane id. Subagents share their parent's session, so a bare `lane down` also tears down sibling agents' lanes.
+Pass the lane id. A bare `lane down` stops every lane of this session, its subagents' lanes included;
+a subagent's bare `lane down` (with `SIMFLEET_SUBAGENT` set) stops only its own.
 
 Lanes whose Claude Code session exits or sits idle for 30 minutes are torn down automatically, and
 devices the fleet booted shut down after 30 minutes unattended, but do not rely on it: run `lane down <lane-id>`

@@ -10,7 +10,7 @@ Send these on any device request to attribute it to an agent session:
 | Header | Value |
 | --- | --- |
 | `x-simfleet-agent` | `claude`, `codex`, or another short name |
-| `x-simfleet-session` | The session or thread ID |
+| `x-simfleet-session` | The session or thread ID; `<session>/<name>` for a subagent with lanes and claims of its own |
 
 Each attributed request records a **touch** on the device, which expires after 30 minutes without activity.
 

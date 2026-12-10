@@ -68,7 +68,7 @@ When `w h` are omitted the CLI reads the screen size from the device, so coordin
 | --- | --- |
 | `simfleet lane list` | Lanes with Metro health |
 | `simfleet lane up [ios\|android] [env] [device] [--stock] [--tablet] [--wait <s>]` | Lease a free device from the project's pool and a Metro port for this session; waits for a device to free (default 1800 s) when the pool is full |
-| `simfleet lane down <lane-id>` | Stop your lane: Metro, port, claim, agent-device state dir, and the device it booted |
+| `simfleet lane down <lane-id>` | Stop your lane: Metro, port, claim, agent-device state dir, and the device it booted. Without a lane id, stops this session's lanes and its subagents' lanes |
 | `simfleet lane launch [lane-id] [--wait] [--timeout <s>]` | Open the app on the lane's Metro; `--wait` blocks until the JS bundle loads |
 | `simfleet lane wait [lane-id] [--timeout <s>]` | Block until the app loaded its JS bundle since the latest launch |
 | `simfleet lane stop\|log [lane-id]` | Operate a lane |

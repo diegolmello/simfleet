@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A subagent gets a lane of its own: with `SIMFLEET_SUBAGENT=<name>` set, `lane up` gives it a device
+  no other lane holds, even in its parent's worktree, and `lane env`, `launch`, `wait`, `log`, `stop`
+  and `open-url` find only its lane. The lane lives as long as the parent session. A bare `lane down`
+  from the parent also stops its subagents' lanes; a subagent's stops only its own.
+- `ios.xcodePath` in `project.json` names the Xcode that builds the project (the `.app` or its
+  `Contents/Developer`). `native ensure` and `native plan` run iOS builds with `DEVELOPER_DIR` set to
+  it, and its `xcodebuild -version` is part of the native fingerprint and the cache key.
+- `SIM_FLEET_STATE_DIR` gives a server its own state folder, to test a simfleet branch beside the shared
+  server. Such a server leaves alone every device it did not boot: no auto-slim and no unattended
+  shutdown of pool devices.
 - `simfleet native ensure ... --force` rebuilds the native shell even when the cache holds one,
   replaces the cached build, and reports `cacheOutcome: "forced"` (`force: true` on
   `POST /api/v1/native-builds/ensure`).
@@ -42,6 +52,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `eval "$(simfleet lane up --export)"` and `eval "$(simfleet lane env)"` fail when the command fails:
+  it prints `false` on stdout, so the eval returns 1 instead of exporting nothing.
+- The CLI rides out a server restart: it retries a refused connection for up to 30 seconds (reads also
+  retry a dropped one) instead of failing at once.
 - The native fingerprint covers Expo local modules: the native folders, podspecs and manifests of each
   module under `modules/` (or `expo.autolinking.nativeModulesDir`). Before, editing a local module's
   Kotlin or Swift reused a stale cached build, because those modules are autolinked without a
