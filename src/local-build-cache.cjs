@@ -25,9 +25,10 @@ function safeSegment(value) {
     .slice(0, 80);
 }
 
-function xcodeIdentity() {
+function xcodeIdentity(developerDirectory) {
+  const env = developerDirectory ? { ...process.env, DEVELOPER_DIR: developerDirectory } : process.env;
   try {
-    return execFileSync("xcodebuild", ["-version"], { encoding: "utf8" }).trim();
+    return execFileSync("xcodebuild", ["-version"], { encoding: "utf8", env }).trim();
   } catch {
     return "xcode-unknown";
   }
@@ -44,7 +45,7 @@ function entryDirectory(context, options = {}) {
   const configuration = context.runOptions?.configuration || "Debug";
   const toolchain = crypto
     .createHash("sha1")
-    .update(`${process.arch}\n${xcodeIdentity()}`)
+    .update(`${process.arch}\n${xcodeIdentity(context.runOptions?.developerDirectory)}`)
     .digest("hex")
     .slice(0, 12);
   return path.join(

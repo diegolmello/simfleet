@@ -46,9 +46,10 @@ function fingerprintInputs(projectRoot) {
   };
 }
 
-function xcodeIdentity() {
+function xcodeIdentity(developerDirectory) {
+  const env = developerDirectory ? { ...process.env, DEVELOPER_DIR: developerDirectory } : process.env;
   try {
-    return execFileSync("xcodebuild", ["-version"], { encoding: "utf8" }).trim();
+    return execFileSync("xcodebuild", ["-version"], { encoding: "utf8", env }).trim();
   } catch {
     return "xcode-unknown";
   }
@@ -295,7 +296,7 @@ function calculateNativeFingerprint({ projectRoot, platform, runOptions = {}, me
   const hash = crypto.createHash("sha256");
   const configuration = runOptions.configuration || runOptions.variant || "Debug";
   const contents = contentHasher(memoPath);
-  hash.update(`sim-fleet-native-v2\0${platform}\0${configuration}\0${process.arch}\0${xcodeIdentity()}\0`);
+  hash.update(`sim-fleet-native-v2\0${platform}\0${configuration}\0${process.arch}\0${xcodeIdentity(runOptions.developerDirectory)}\0`);
   for (const { key, absolute } of nativeInputEntries(projectRoot, platform)) {
     const reduced = reducedInputContents(projectRoot, key);
     hash.update(key);

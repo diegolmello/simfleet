@@ -11,6 +11,7 @@ import {
   PROJECT_CONFIG,
   androidPackageFor,
   projectBundleEnv,
+  projectXcodeDeveloperDirectory,
   type AppEnvironment,
   type BuildMode,
 } from "./config";
@@ -38,7 +39,7 @@ type NativeContext = {
   platform: NativePlatform;
   projectRoot: string;
   fingerprintHash: string;
-  runOptions: { configuration: "Debug" | "Release" };
+  runOptions: { configuration: "Debug" | "Release"; developerDirectory?: string };
 };
 
 export type NativeBuildPlan = {
@@ -59,6 +60,18 @@ export type NativeBuildPlan = {
 };
 
 const buildOperations = new Map<string, Promise<string>>();
+
+function nativeRunOptions(
+  platform: NativePlatform,
+  configuration: "Debug" | "Release",
+): NativeContext["runOptions"] {
+  const developerDirectory = platform === "ios" ? projectXcodeDeveloperDirectory() : null;
+  return developerDirectory ? { configuration, developerDirectory } : { configuration };
+}
+
+function xcodeEnvironment(runOptions: NativeContext["runOptions"]): Record<string, string> {
+  return runOptions.developerDirectory ? { DEVELOPER_DIR: runOptions.developerDirectory } : {};
+}
 
 function configurationFor(mode: BuildMode): "Debug" | "Release" {
   return mode === "debug" ? "Debug" : "Release";
@@ -154,7 +167,7 @@ export async function nativeBuildPlan(
     platform,
     projectRoot: worktreePath,
     fingerprintHash: "pending",
-    runOptions: { configuration },
+    runOptions: nativeRunOptions(platform, configuration),
   };
   const fingerprint = await provider.calculateFingerprintHash(context);
   context.fingerprintHash = fingerprint;
@@ -450,12 +463,13 @@ async function buildNativeShell(
     platform,
     projectRoot: worktreePath,
     fingerprintHash: fingerprint,
-    runOptions: { configuration },
+    runOptions: nativeRunOptions(platform, configuration),
   };
   const cacheResult = await provider.resolveBuildCache(context, { rebuild });
   if (cacheResult) return cacheResult;
   const environment = {
     ...process.env,
+    ...xcodeEnvironment(context.runOptions),
     NODE_ENV: mode === "debug" ? "development" : "production",
     ...projectBundleEnv({ environment: "development", mode, port: "embedded" }),
     EXPO_NO_DOTENV: "1",
@@ -546,6 +560,7 @@ export async function createRebundledRelease(
   const expo = path.join(worktreePath, "node_modules", ".bin", "expo");
   const releaseEnvironment = {
     ...process.env,
+    ...xcodeEnvironment(nativeRunOptions("ios", "Release")),
     NODE_ENV: "production",
     METRO_PORT: "embedded",
     ...projectBundleEnv({ environment, mode: "release", port: "embedded" }),

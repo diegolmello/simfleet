@@ -82,6 +82,13 @@ export type ProjectConfigFile = {
     androidStockAvds?: string[];
     androidTabletAvds?: string[];
   };
+  ios?: {
+    /**
+     * Xcode that builds this project, as the Xcode.app path or its Contents/Developer
+     * directory; defaults to the one xcode-select picks.
+     */
+    xcodePath?: string;
+  };
   android?: {
     /** Launcher activity; defaults to the package's resolved launcher. */
     activity?: string;
@@ -220,6 +227,24 @@ export const FLEET_CONFIG = {
     : null,
   screenshotRefreshMs: 4000,
 } as const;
+
+/** The DEVELOPER_DIR for a configured Xcode path, which may name the .app bundle itself. */
+export function xcodeDeveloperDirectory(xcodePath: string, projectRoot: string): string {
+  const resolved = path.resolve(projectRoot, xcodePath.replace(/^~(?=$|\/)/, os.homedir()));
+  return resolved.endsWith(".app") ? path.join(resolved, "Contents", "Developer") : resolved;
+}
+
+export function projectXcodeDeveloperDirectory(): string | null {
+  const xcodePath = projectConfig.ios?.xcodePath;
+  if (!xcodePath) return null;
+  const developerDirectory = xcodeDeveloperDirectory(xcodePath, PROJECT_ROOT);
+  if (!fs.existsSync(path.join(developerDirectory, "usr", "bin", "xcodebuild"))) {
+    throw new Error(
+      `ios.xcodePath in ${PROJECT_CONFIG_RELATIVE_PATH} names ${xcodePath}, which has no xcodebuild at ${developerDirectory}`,
+    );
+  }
+  return developerDirectory;
+}
 
 export function renderEnvTemplate(
   template: EnvTemplate | undefined,
