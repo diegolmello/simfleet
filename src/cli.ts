@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  FAILED_SHELL_CODE,
   UsageError,
   isHelpRequest,
   parseLaneEnvArgs,
@@ -10,6 +11,7 @@ import {
   parseLaneTargetArgs,
   parseLaneUpArgs,
   parseNativeEnsureArgs,
+  printsShellCode,
   usageFor,
   type LaneTargetArgs,
 } from "./cli-args";
@@ -121,7 +123,8 @@ function usage(): never {
                                       --stock uses an unslimmed device (push, photos, TalkBack, ...);
                                       --tablet uses the (stock) tablet pool; when the pool is full it waits
                                       for a device to free (default ${DEFAULT_LANE_WAIT_SECONDS}s); --export prints
-                                      one shell export line instead of JSON, for eval "$(...)"
+                                      one shell export line instead of JSON, for eval "$(...)";
+                                      on failure it prints false, so the eval fails too
   simfleet lane env [--worktree <path>] [--platform ios|android]
                                       print the export line of the lane already up for this worktree
   simfleet lane switch <laneId> <worktreePath>
@@ -620,6 +623,7 @@ export async function runCli(): Promise<void> {
     console.log(typeof result === "string" ? result : JSON.stringify(result, null, 2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
+    if (printsShellCode(args)) console.log(FAILED_SHELL_CODE);
     if (error instanceof UsageError) usage();
     process.exit(1);
   }
