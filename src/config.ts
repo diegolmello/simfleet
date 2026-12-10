@@ -216,12 +216,19 @@ export const FLEET_CONFIG = {
   browserControlPort: Number(process.env.SIM_FLEET_CONTROL_PORT || 8421),
   metroMaxWorkers: Number(process.env.SIM_FLEET_METRO_WORKERS || 1),
   minFreeDiskGb: Number(process.env.SIM_FLEET_MIN_FREE_GB ?? 15),
-  stateDirectory: path.join(
-    os.homedir(),
-    "Library",
-    "Application Support",
-    projectConfig.stateDirectoryName || defaultDirectoryName(),
-  ),
+  stateDirectory: process.env.SIM_FLEET_STATE_DIR
+    ? path.resolve(process.env.SIM_FLEET_STATE_DIR)
+    : path.join(
+        os.homedir(),
+        "Library",
+        "Application Support",
+        projectConfig.stateDirectoryName || defaultDirectoryName(),
+      ),
+  /**
+   * A server with its own state folder (a test instance beside the shared one) sees none of the
+   * shared server's lanes or claims, so it leaves alone every device it did not boot itself.
+   */
+  managesUnbootedDevices: !process.env.SIM_FLEET_STATE_DIR,
   simslimProfilePath: projectConfig.simslimProfile
     ? path.resolve(PROJECT_ROOT, projectConfig.simslimProfile)
     : null,

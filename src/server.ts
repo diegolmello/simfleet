@@ -1305,7 +1305,11 @@ async function shutDownUnattendedDevices(): Promise<void> {
   const sessions = getAgentSessions();
   const lanes = loadState().sessions;
   const devices = await bootedDevices();
-  const reapable = reapableDevices(fleetBoots(), devices, PROJECT_CONFIG.lanes);
+  const reapable = reapableDevices(
+    fleetBoots(),
+    FLEET_CONFIG.managesUnbootedDevices ? devices : [],
+    PROJECT_CONFIG.lanes,
+  );
   const reapableIds = new Set(reapable.map((boot) => boot.deviceId));
   for (const deviceId of unattendedSince.keys()) {
     if (!reapableIds.has(deviceId)) unattendedSince.delete(deviceId);
@@ -2347,7 +2351,9 @@ type AutoSlimEntry = {
   reason: string;
 };
 const autoSlimEnabled =
-  process.env.SIM_FLEET_AUTO_SLIM !== "0" && PROJECT_CONFIG.autoSlim !== false;
+  FLEET_CONFIG.managesUnbootedDevices &&
+  process.env.SIM_FLEET_AUTO_SLIM !== "0" &&
+  PROJECT_CONFIG.autoSlim !== false;
 const IOS_FRESH_BOOT_SECONDS = 240;
 const AUTO_SLIM_RETRY_MS = 10 * 60 * 1000;
 const autoSlimAttempts = new Map<string, number>();
