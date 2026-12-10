@@ -30,7 +30,6 @@ export type FleetSession = {
   tablet?: boolean;
 };
 
-
 /**
  * An agent session that claimed or recently drove a device. Touches are
  * recorded automatically from CLI requests; claims are explicit and last
