@@ -2,8 +2,11 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
-const { calculateNativeFingerprint, readProjectConfig } = require("./native-fingerprint.cjs");
+const {
+  calculateNativeFingerprint,
+  readProjectConfig,
+  xcodeIdentity,
+} = require("./native-fingerprint.cjs");
 
 const CACHES_ROOT = path.join(os.homedir(), "Library", "Caches");
 const DEFAULT_CACHE_DIRECTORY = path.join(CACHES_ROOT, "Sim Fleet", "native");
@@ -25,14 +28,6 @@ function safeSegment(value) {
     .slice(0, 80);
 }
 
-function xcodeIdentity() {
-  try {
-    return execFileSync("xcodebuild", ["-version"], { encoding: "utf8" }).trim();
-  } catch {
-    return "xcode-unknown";
-  }
-}
-
 function cacheRoot(context, options = {}) {
   return options.cacheDirectory
     ? path.resolve(options.cacheDirectory.replace(/^~(?=$|\/)/, os.homedir()))
@@ -44,7 +39,7 @@ function entryDirectory(context, options = {}) {
   const configuration = context.runOptions?.configuration || "Debug";
   const toolchain = crypto
     .createHash("sha1")
-    .update(`${process.arch}\n${xcodeIdentity()}`)
+    .update(`${process.arch}\n${xcodeIdentity(context.runOptions?.developerDirectory)}`)
     .digest("hex")
     .slice(0, 12);
   return path.join(

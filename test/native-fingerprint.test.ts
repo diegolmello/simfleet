@@ -4,7 +4,11 @@ import path from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 const fingerprint = require("../src/native-fingerprint.cjs") as {
-  calculateNativeFingerprint: (input: { projectRoot: string; platform: string }) => string;
+  calculateNativeFingerprint: (input: {
+    projectRoot: string;
+    platform: string;
+    runOptions?: { configuration?: string; developerDirectory?: string };
+  }) => string;
   nativeInputEntries: (projectRoot: string, platform: string) => { key: string }[];
 };
 
@@ -84,5 +88,32 @@ describe("native fingerprint of Expo local modules", () => {
     });
     const keys = fingerprint.nativeInputEntries(root, "android").map((entry) => entry.key);
     expect(keys.some((key) => key.startsWith("..") || key.startsWith("modules/"))).toBe(false);
+  });
+});
+
+function fakeXcode(version: string): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet-xcode-"));
+  temporaryRoots.push(root);
+  const developerDirectory = path.join(root, "Xcode.app", "Contents", "Developer");
+  const tools = path.join(developerDirectory, "usr", "bin");
+  writeFile(tools, "xcrun", '#!/bin/sh\ntool="$1"; shift; exec "$(dirname "$0")/$tool" "$@"\n');
+  writeFile(tools, "xcodebuild", `#!/bin/sh\necho "Xcode ${version}"\n`);
+  fs.chmodSync(path.join(tools, "xcrun"), 0o755);
+  fs.chmodSync(path.join(tools, "xcodebuild"), 0o755);
+  return developerDirectory;
+}
+
+describe("native fingerprint of the pinned Xcode", () => {
+  test.skipIf(process.platform !== "darwin")("changes with the Xcode version the project pins", () => {
+    const { root } = projectWithLocalModule();
+    const iosFingerprint = (developerDirectory: string) =>
+      fingerprint.calculateNativeFingerprint({
+        projectRoot: root,
+        platform: "ios",
+        runOptions: { configuration: "Debug", developerDirectory },
+      });
+    const older = fakeXcode("26.2");
+    expect(iosFingerprint(older)).toBe(iosFingerprint(fakeXcode("26.2")));
+    expect(iosFingerprint(older)).not.toBe(iosFingerprint(fakeXcode("27.2")));
   });
 });

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { controls, isSubagent, sameAgent, type AgentIdentity } from "./identity";
 import type { DevicePlatform } from "./state";
 
 export type LaneConnection = {
@@ -38,20 +39,31 @@ export type ListedLane = {
   simulatorUdid: string;
   mode: string;
   processRunning?: boolean;
+  owner?: AgentIdentity;
 };
+
+function callerLanes(lanes: ListedLane[], caller: AgentIdentity | null): ListedLane[] {
+  if (!caller) return lanes;
+  const own = lanes.filter((lane) => lane.owner && sameAgent(lane.owner, caller));
+  if (own.length || isSubagent(caller)) return own;
+  const controlled = lanes.filter((lane) => lane.owner && controls(caller, lane.owner));
+  return controlled.length ? controlled : lanes;
+}
 
 export function worktreeLane(
   lanes: ListedLane[],
   worktreePath: string,
   platform?: DevicePlatform,
+  caller: AgentIdentity | null = null,
 ): ListedLane {
   const worktree = path.resolve(worktreePath);
-  const matches = lanes.filter(
+  const inWorktree = lanes.filter(
     (lane) =>
       path.resolve(lane.worktreePath) === worktree &&
       (lane.mode === "release" || lane.processRunning) &&
       (!platform || (lane.platform ?? "ios") === platform),
   );
+  const matches = callerLanes(inWorktree, caller);
   if (matches.length === 1) return matches[0];
   const scope = platform ? `${platform} lane` : "lane";
   if (!matches.length) {

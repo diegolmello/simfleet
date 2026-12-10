@@ -70,7 +70,7 @@ when free. Release lanes embed JS and return `port: null`, `metroPid: null`.
 - `POST /api/v1/lanes/{laneId}/switch` with `{ "worktreePath": "/absolute/other/worktree" }` keeps the
   debug lane's id, device, claim, and port, restarts its Metro from that worktree, and returns the lane
   plus `next`: the `native ensure` and `lane launch` commands to run. 409 when another session owns the
-  lane, the lane is a release lane, or that worktree already has a lane on the platform.
+  lane, the lane is a release lane, or the same owner already has a lane on that worktree and platform.
 - `POST /api/v1/lanes/acquire` (what `lane up` calls) checks a newly picked device before handing it
   out: the job result carries `health` (`healthy`, `causes`, `repaired`, `skipped`) and, when it moved
   past devices it could not repair or that timed out booting, `skippedUnhealthy`. Those devices carry
@@ -150,7 +150,9 @@ Emulators are addressed by AVD name. `GET /api/v1/status` includes `emulators[]`
 ## Agent attribution
 
 - Send `x-simfleet-agent` (`claude` or `codex`) and `x-simfleet-session` on device requests; the
-  `simfleet` CLI does this automatically from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`.
+  `simfleet` CLI does this automatically from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. A
+  subagent's session is `<parent-session>/<name>` (the CLI builds it from `SIMFLEET_SUBAGENT`): it owns
+  its own lanes and claims, holds them while the parent session is live, and the parent may stop them.
 - `GET /api/v1/agents` returns live sessions and, per device, the attached agents with
   `via: "claim" | "touch" | "lane-worktree"`. Touches expire after 30 minutes of inactivity; claims
   last until released or until the Claude session exits.

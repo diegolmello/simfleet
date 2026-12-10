@@ -28,7 +28,6 @@ import {
   endedLane,
   unhealthyDevices,
   updateState,
-  type AgentIdentity,
   type DevicePlatform,
   type FleetSession,
 } from "./state";
@@ -72,9 +71,10 @@ import {
   deviceHolders,
   getAgentSessions,
   recordAttachment,
+  liveSession,
   releaseAttachment,
-  sameAgent,
 } from "./agents";
+import { sameAgent, type AgentIdentity } from "./identity";
 import {
   LanePoolFullError,
   agentDeviceEnvironment,
@@ -85,11 +85,13 @@ import {
   laneKindFor,
   lanePoolCandidates,
   laneStopRefusal,
+  occupiesSlot,
   pickLaneDevice,
   removeAgentDeviceStateDirectory,
   stockPoolMembers,
   type LaneDeviceCandidate,
   type LaneKind,
+  type LaneSlot,
 } from "./lanes";
 import { acquireHealthyLane, UnhealthyLaneDeviceError } from "./lane-acquire";
 import { bundleStatus, launchMarker } from "./bundle";
@@ -686,12 +688,10 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
   const worktree = worktrees.find((candidate) => candidate.path === input.worktreePath);
   if (!worktree) throw new HttpError("Unknown worktree path", 400);
   const currentState = loadState();
+  const slot: LaneSlot = { worktreePath: worktree.path, platform, owner: input.owner };
   if (
     currentState.sessions.some(
-      (session) =>
-        session.worktreePath === worktree.path &&
-        sessionPlatform(session) === platform &&
-        sessionIsActive(session),
+      (session) => sessionIsActive(session) && occupiesSlot(session, slot),
     )
   ) {
     throw new HttpError(`This worktree already has a managed ${platform} lane`, 400);
@@ -758,8 +758,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
   updateState((state) => {
     state.sessions = state.sessions.filter(
       (existing) =>
-        !(existing.worktreePath === session.worktreePath && sessionPlatform(existing) === platform) &&
-        existing.simulatorUdid !== session.simulatorUdid,
+        !occupiesSlot(existing, slot) && existing.simulatorUdid !== session.simulatorUdid,
     );
     state.sessions.push(session);
   });
@@ -904,12 +903,8 @@ async function switchLane(
     if (!worktree) throw new HttpError(`Unknown worktree path ${worktreePath}`, 400);
     if (worktree.path === session.worktreePath && sessionIsActive(session)) return session;
     const platform = sessionPlatform(session);
-    const occupied = activeLanes().find(
-      (lane) =>
-        lane.id !== session.id &&
-        lane.worktreePath === worktree.path &&
-        sessionPlatform(lane) === platform,
-    );
+    const slot: LaneSlot = { worktreePath: worktree.path, platform, owner: session.owner ?? null };
+    const occupied = activeLanes().find((lane) => lane.id !== session.id && occupiesSlot(lane, slot));
     if (occupied) {
       throw new HttpError(`${worktree.path} already has ${platform} lane ${occupied.id}`, 409);
     }
@@ -1014,13 +1009,18 @@ function reserveLane(
   input: AcquireInput,
 ): Promise<{ session: FleetSession; needsBoot: boolean; reused: boolean }> {
   return serializeSessionMutation(async () => {
-    const existing = activeLanes().find(
-      (lane) =>
-        lane.worktreePath === input.worktreePath &&
-        sessionPlatform(lane) === input.platform &&
-        lane.owner &&
-        sameAgent(lane.owner, input.owner),
-    );
+    const slot: LaneSlot = {
+      worktreePath: input.worktreePath,
+      platform: input.platform,
+      owner: input.owner,
+    };
+    const existing = activeLanes().find((lane) => occupiesSlot(lane, slot));
+    if (existing && !existing.owner) {
+      throw new HttpError(
+        `This worktree already has ${input.platform} lane ${existing.id}, which has no owner (started from the dashboard); stop it first`,
+        409,
+      );
+    }
     if (existing && input.deviceId && existing.simulatorUdid !== input.deviceId) {
       throw new HttpError(
         `This worktree already has a ${input.platform} lane on ${existing.simulatorUdid}; run simfleet lane down first`,
@@ -1248,7 +1248,7 @@ async function stopOrphanedLanes(): Promise<void> {
   );
   ownersMissingLastTick = missingOwners;
   for (const lane of orphans) {
-    const ownerRunning = sessions.some((session) => session.sessionId === lane.owner?.sessionId);
+    const ownerRunning = Boolean(lane.owner && liveSession(lane.owner, sessions));
     const reason = ownerRunning ? "lease-expired" : "orphaned";
     console.info(
       `${new Date().toISOString()} [sim-fleet] lane-reaper`,
@@ -1300,7 +1300,7 @@ async function bootedDevices(): Promise<PlatformDevice[]> {
 async function shutDownUnattendedDevices(): Promise<void> {
   const sessions = getAgentSessions();
   const lanes = loadState().sessions;
-  const devices = await bootedDevices();
+  const devices = FLEET_CONFIG.managesUnbootedDevices ? await bootedDevices() : [];
   const reapable = reapableDevices(fleetBoots(), devices, PROJECT_CONFIG.lanes);
   const reapableIds = new Set(reapable.map((boot) => boot.deviceId));
   for (const deviceId of unattendedSince.keys()) {
@@ -2343,7 +2343,9 @@ type AutoSlimEntry = {
   reason: string;
 };
 const autoSlimEnabled =
-  process.env.SIM_FLEET_AUTO_SLIM !== "0" && PROJECT_CONFIG.autoSlim !== false;
+  FLEET_CONFIG.managesUnbootedDevices &&
+  process.env.SIM_FLEET_AUTO_SLIM !== "0" &&
+  PROJECT_CONFIG.autoSlim !== false;
 const IOS_FRESH_BOOT_SECONDS = 240;
 const AUTO_SLIM_RETRY_MS = 10 * 60 * 1000;
 const autoSlimAttempts = new Map<string, number>();

@@ -8,6 +8,7 @@ description: Runtime settings for the server, CLI, and tools.
 | `SIM_FLEET_UI_PORT` | `8790` | Dashboard and API port. The server always binds to `127.0.0.1`. |
 | `SIM_FLEET_URL` | `http://127.0.0.1:8790` | Where the CLI, menu-bar icon, and dashboard dev server find the API |
 | `SIM_FLEET_PROJECT_ROOT` | nearest `.sim-fleet` | Project to serve |
+| `SIM_FLEET_STATE_DIR` | `~/Library/Application Support/<project> Sim Fleet` | Server state folder. A server with its own folder leaves alone devices it did not boot, so a test server can run beside the shared one |
 | `SIM_FLEET_TRAY` | `1` | `0` disables the menu-bar icon |
 | `SIM_FLEET_AUTO_SLIM` | `1` | `0` disables auto-slim |
 | `SIM_FLEET_ANDROID_RAM_MB` | `2048` | Guest RAM for emulator boots, unless `android.avdslimArgs` sets `--ram=` |
@@ -27,3 +28,4 @@ description: Runtime settings for the server, CLI, and tools.
 | `CLAUDE_CODE_SESSION_ID` | Claude Code | Attributes CLI calls to the Claude session |
 | `CODEX_THREAD_ID`, `CODEX_SESSION_ID` | Codex | Attributes CLI calls to the Codex thread |
 | `SIMFLEET_AGENT`, `SIMFLEET_SESSION_ID` | You | Identity for any other agent; takes precedence |
+| `SIMFLEET_SUBAGENT` | You | Gives a subagent its own lanes and claims under its parent's session |

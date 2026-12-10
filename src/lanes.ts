@@ -1,8 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { sameAgent } from "./agents";
+import { controls, sameAgent, type AgentIdentity } from "./identity";
 import type { ProjectConfigFile } from "./config";
-import type { AgentIdentity, DevicePlatform } from "./state";
+import {
+  sessionPlatform,
+  type DevicePlatform,
+  type FleetSession,
+} from "./state";
 
 export type LaneDeviceCandidate = { id: string; name: string; state: string; runtime?: string };
 
@@ -139,6 +143,22 @@ export function holdersOtherThan(
   return holders.filter((holder) => !caller || !sameAgent(holder, caller));
 }
 
+export type LaneSlot = {
+  worktreePath: string;
+  platform: DevicePlatform;
+  owner: AgentIdentity | null;
+};
+
+/** A lane without an owner (started from the dashboard) shares its worktree with nobody. */
+export function occupiesSlot(
+  lane: Pick<FleetSession, "worktreePath" | "platform" | "owner">,
+  slot: LaneSlot,
+): boolean {
+  if (lane.worktreePath !== slot.worktreePath || sessionPlatform(lane) !== slot.platform) return false;
+  if (!lane.owner || !slot.owner) return true;
+  return sameAgent(lane.owner, slot.owner);
+}
+
 export function laneStopRefusal(
   laneId: string,
   owner: AgentIdentity | undefined,
@@ -148,7 +168,7 @@ export function laneStopRefusal(
 ): string | null {
   if (fromDashboard) return null;
   if (!caller) return `Stopping lane ${laneId} needs the caller's agent session identity`;
-  if (owner && !sameAgent(caller, owner) && ownerHoldsLease) {
+  if (owner && !controls(caller, owner) && ownerHoldsLease) {
     return `Lane ${laneId} belongs to ${owner.agent}:${owner.sessionId}`;
   }
   return null;

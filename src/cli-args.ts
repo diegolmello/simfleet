@@ -22,6 +22,10 @@ function flagValue(argumentList: string[], name: string): string | undefined {
   return value;
 }
 
+export function laneUpPrintsShellCode(rest: string[]): boolean {
+  return rest.includes("--export");
+}
+
 export function parseLaneUpArgs(rest: string[]): LaneUpArgs {
   const deviceFlag = flagValue(rest, "--device");
   const wait = flagValue(rest, "--wait");
@@ -47,7 +51,7 @@ export function parseLaneUpArgs(rest: string[]): LaneUpArgs {
     ...(deviceId ? { deviceId } : {}),
     stock: rest.includes("--stock"),
     tablet: rest.includes("--tablet"),
-    shellExport: rest.includes("--export"),
+    shellExport: laneUpPrintsShellCode(rest),
     ...(waitSeconds === undefined ? {} : { waitSeconds }),
   };
 }

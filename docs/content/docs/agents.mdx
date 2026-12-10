@@ -30,9 +30,9 @@ simfleet agents                      # live sessions and the devices attached to
 
 Claims and lanes are exclusive. A request from another session to boot, shut down, slim, restore, send input to, or read the UI or a screenshot of a held device fails with 409 naming the holder. Requests without an agent identity (the dashboard) can still watch a held device but not drive it.
 
-<Warning>
-Subagents inherit their parent's session id, so they share its claims and lanes; the fleet cannot tell them apart.
-</Warning>
+## Subagents
+
+Subagents inherit their parent's session id, so the fleet cannot tell them apart on its own. A subagent that needs its own device sets `SIMFLEET_SUBAGENT` to a short name (letters, digits, `.`, `_`, `-`). Its identity becomes the parent's session id plus that name: it gets its own lanes and claims, even in the parent's worktree, while the parent session's liveness decides how long they last. A bare `lane down` from the parent stops its subagents' lanes too; a subagent's stops only its own.
 
 ## Where you see it
 

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { FLEET_CONFIG, type AppEnvironment, type BuildMode } from "./config";
 import type { EndedLane } from "./ended-lanes";
+import type { AgentIdentity } from "./identity";
 
 export type DevicePlatform = "ios" | "android";
 
@@ -28,8 +29,6 @@ export type FleetSession = {
   stock?: boolean;
   tablet?: boolean;
 };
-
-export type AgentIdentity = { agent: string; sessionId: string };
 
 /**
  * An agent session that claimed or recently drove a device. Touches are
@@ -90,7 +89,7 @@ export function loadState(): FleetState {
   return { version: 1, sessions: [] };
 }
 
-export function sessionPlatform(session: FleetSession): DevicePlatform {
+export function sessionPlatform(session: Pick<FleetSession, "platform">): DevicePlatform {
   return session.platform || "ios";
 }
 
