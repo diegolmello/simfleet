@@ -3,7 +3,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  FAILED_SHELL_CODE,
   UsageError,
   isHelpRequest,
   parseLaneEnvArgs,
@@ -11,7 +10,6 @@ import {
   parseLaneTargetArgs,
   parseLaneUpArgs,
   parseNativeEnsureArgs,
-  printsShellCode,
   usageFor,
   type LaneTargetArgs,
 } from "./cli-args";
@@ -295,6 +293,19 @@ async function laneUp(rest: string[]): Promise<unknown> {
   return acquired;
 }
 
+/**
+ * Callers run shell code with eval "$(...)", so a failure prints `false` on stdout: the eval then
+ * fails too instead of evaluating nothing, and an interactive shell stays open.
+ */
+async function asShellCode(print: () => Promise<unknown>): Promise<unknown> {
+  try {
+    return await print();
+  } catch (error) {
+    console.log("false");
+    throw error;
+  }
+}
+
 async function laneEnv(rest: string[]): Promise<string> {
   const { worktreePath = worktreeRoot(), platform } = parseLaneEnvArgs(rest, process.cwd());
   const { lanes } = (await request("/api/v1/lanes")) as { lanes: ListedLane[] };
@@ -480,8 +491,8 @@ async function main(): Promise<unknown> {
 
   if (domain === "lane") {
     if (command === "list") return request("/api/v1/lanes");
-    if (command === "up") return laneUp(rest);
-    if (command === "env") return laneEnv(rest);
+    if (command === "up") return rest.includes("--export") ? asShellCode(() => laneUp(rest)) : laneUp(rest);
+    if (command === "env") return asShellCode(() => laneEnv(rest));
     if (command === "switch") {
       const { laneId, worktreePath } = parseLaneSwitchArgs(rest, process.cwd());
       const switched = (await post(`/api/v1/lanes/${encodeURIComponent(laneId)}/switch`, {
@@ -622,7 +633,6 @@ export async function runCli(): Promise<void> {
     console.log(typeof result === "string" ? result : JSON.stringify(result, null, 2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
-    if (printsShellCode(args)) console.log(FAILED_SHELL_CODE);
     if (error instanceof UsageError) usage();
     process.exit(1);
   }

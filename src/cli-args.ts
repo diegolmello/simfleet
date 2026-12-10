@@ -105,18 +105,6 @@ export function parseNativeEnsureArgs(rest: string[]): NativeEnsureArgs {
   return { worktreePath, deviceId, mode, force: flags.includes("--force") };
 }
 
-export function printsShellCode(argumentList: string[]): boolean {
-  const [domain, command, ...rest] = argumentList;
-  if (domain !== "lane" || isHelpRequest(argumentList)) return false;
-  return command === "env" || (command === "up" && rest.includes("--export"));
-}
-
-/**
- * Printed on stdout when shell-code output fails, so `eval "$(...)"` fails too
- * instead of evaluating nothing; `false` sets the status without exiting an interactive shell.
- */
-export const FAILED_SHELL_CODE = "false";
-
 const HELP_WORDS = ["help", "--help", "-h"];
 const TEXT_INPUT_COMMANDS = ["type"];
 
