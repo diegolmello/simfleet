@@ -39,7 +39,7 @@ type NativeContext = {
   platform: NativePlatform;
   projectRoot: string;
   fingerprintHash: string;
-  runOptions: { configuration: "Debug" | "Release"; developerDirectory?: string };
+  runOptions: { configuration: "Debug" | "Release"; developerDirectory: string | null };
 };
 
 export type NativeBuildPlan = {
@@ -65,11 +65,13 @@ function nativeRunOptions(
   platform: NativePlatform,
   configuration: "Debug" | "Release",
 ): NativeContext["runOptions"] {
-  const developerDirectory = platform === "ios" ? projectXcodeDeveloperDirectory() : null;
-  return developerDirectory ? { configuration, developerDirectory } : { configuration };
+  return {
+    configuration,
+    developerDirectory: platform === "ios" ? projectXcodeDeveloperDirectory() : null,
+  };
 }
 
-function xcodeEnvironment(developerDirectory: string | null | undefined): Record<string, string> {
+function xcodeEnvironment(developerDirectory: string | null): Record<string, string> {
   return developerDirectory ? { DEVELOPER_DIR: developerDirectory } : {};
 }
 

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { fetchWithReconnect, retriesConnection } from "../src/server-fetch";
 
 const url = new URL("http://127.0.0.1:1/api/v1/status");
@@ -6,7 +6,19 @@ const refused = Object.assign(new Error("Unable to connect"), { code: "Connectio
 const reset = Object.assign(new Error("socket closed"), { code: "ECONNRESET" });
 const RECONNECT_WINDOW_MS = 30_000;
 
-afterEach(() => setSystemTime());
+let skipWaits: ReturnType<typeof spyOn>;
+
+beforeEach(() => {
+  skipWaits = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void) => {
+    run();
+    return 0;
+  }) as unknown as typeof setTimeout);
+});
+
+afterEach(() => {
+  skipWaits.mockRestore();
+  setSystemTime();
+});
 
 function advanceClock(milliseconds: number) {
   setSystemTime(new Date(Date.now() + milliseconds));
