@@ -2,7 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { controls, sameAgent } from "./identity";
 import type { ProjectConfigFile } from "./config";
-import type { AgentIdentity, DevicePlatform } from "./state";
+import {
+  sessionPlatform,
+  type AgentIdentity,
+  type DevicePlatform,
+  type FleetSession,
+} from "./state";
 
 export type LaneDeviceCandidate = { id: string; name: string; state: string; runtime?: string };
 
@@ -139,11 +144,18 @@ export function holdersOtherThan(
   return holders.filter((holder) => !caller || !sameAgent(holder, caller));
 }
 
+export type LaneSlot = {
+  worktreePath: string;
+  platform: DevicePlatform;
+  owner?: AgentIdentity | null;
+};
+
+export function laneSlot(session: FleetSession): LaneSlot {
+  return { worktreePath: session.worktreePath, platform: sessionPlatform(session), owner: session.owner };
+}
+
 /** A lane without an owner (started from the dashboard) shares its worktree with nobody. */
-export function sameLaneSlot(
-  left: { worktreePath: string; platform: DevicePlatform; owner?: AgentIdentity | null },
-  right: { worktreePath: string; platform: DevicePlatform; owner?: AgentIdentity | null },
-): boolean {
+export function sameLaneSlot(left: LaneSlot, right: LaneSlot): boolean {
   if (left.worktreePath !== right.worktreePath || left.platform !== right.platform) return false;
   if (!left.owner || !right.owner) return true;
   return sameAgent(left.owner, right.owner);

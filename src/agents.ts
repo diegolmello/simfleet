@@ -10,7 +10,7 @@ import {
   type DevicePlatform,
   type FleetSession,
 } from "./state";
-import { leaseSessionId, sameAgent, subagentName } from "./identity";
+import { leaseSessionId, subagentName } from "./identity";
 import { isProcessRunning } from "./system";
 
 /**
@@ -219,7 +219,15 @@ export function releaseAttachment(deviceId: string, agent: string, sessionId: st
   return removed;
 }
 
-export { sameAgent };
+export function liveSession(
+  identity: AgentIdentity,
+  sessions: AgentSession[],
+): AgentSession | undefined {
+  const sessionId = leaseSessionId(identity.sessionId);
+  return sessions.find(
+    (candidate) => candidate.kind === identity.agent && candidate.sessionId === sessionId,
+  );
+}
 
 /**
  * A Claude session holds its lanes and claims while its process runs and it has not sat idle
@@ -227,11 +235,8 @@ export { sameAgent };
  */
 export function agentHoldsLease(identity: AgentIdentity, sessions = getAgentSessions()): boolean {
   if (identity.agent !== "claude") return true;
-  const sessionId = leaseSessionId(identity.sessionId);
-  const session = sessions.find(
-    (candidate) => candidate.kind === "claude" && candidate.sessionId === sessionId,
-  );
-  return Boolean(session) && !idlePastLease(session!);
+  const session = liveSession(identity, sessions);
+  return session !== undefined && !idlePastLease(session);
 }
 
 /**
@@ -271,11 +276,7 @@ export function deviceAttended(
 }
 
 function attachmentSession(attachment: DeviceAttachment, sessions: AgentSession[]): AgentSession {
-  const session = sessions.find(
-    (candidate) =>
-      candidate.kind === attachment.agent &&
-      candidate.sessionId === leaseSessionId(attachment.sessionId),
-  );
+  const session = liveSession(attachment, sessions);
   if (!session) {
     return {
       kind: attachment.agent as AgentKind,

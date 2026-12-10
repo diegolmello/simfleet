@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { FLEET_CONFIG, type AppEnvironment, type BuildMode } from "./config";
 import type { EndedLane } from "./ended-lanes";
+import type { AgentIdentity } from "./identity";
 
 export type DevicePlatform = "ios" | "android";
 
@@ -28,8 +29,6 @@ export type FleetSession = {
   stock?: boolean;
   tablet?: boolean;
 };
-
-import type { AgentIdentity } from "./identity";
 
 export type { AgentIdentity };
 
