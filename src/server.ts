@@ -82,6 +82,7 @@ import {
   createAgentDeviceStateDirectory,
   explicitLaneDevice,
   holdersOtherThan,
+  laneAgentDeviceStateRoot,
   laneKindFor,
   lanePoolCandidates,
   laneStopRefusal,
@@ -111,6 +112,7 @@ import {
 import { createFleetWorktree } from "./worktree";
 import { type PlatformDevice, reapableDevices } from "./unattended";
 import { stopStaleAppductDaemons } from "./appduct";
+import { stopLaneAgentDeviceDaemon, stopStaleLaneAgentDeviceDaemons } from "./agent-device-daemons";
 import {
   allocatePort,
   browserControlHealthy,
@@ -829,6 +831,9 @@ async function stopLane(
     if (session.owner) {
       releaseAttachment(session.simulatorUdid, session.owner.agent, session.owner.sessionId);
     }
+    await stopLaneAgentDeviceDaemon(laneAgentDeviceStateRoot(FLEET_CONFIG.stateDirectory), session.id).catch(
+      (error) => console.warn("[sim-fleet] lane agent-device daemon was not stopped", session.id, error),
+    );
     removeAgentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
     invalidateStatus();
     return true;
@@ -1215,7 +1220,8 @@ let ownersMissingLastTick = new Set<string>();
 /**
  * Lanes whose owning Claude session exited or sat idle past the lease are torn down, device
  * included; dead ownerless lanes are dropped; fleet-booted and pool devices shut down once unattended;
- * Appduct daemons whose worktree or state directory is gone are stopped.
+ * Appduct daemons whose worktree or state directory is gone are stopped, and so are agent-device
+ * daemons whose lane has ended.
  */
 async function reapOrphanedLanes(): Promise<void> {
   if (reapingLanes) return;
@@ -1224,6 +1230,7 @@ async function reapOrphanedLanes(): Promise<void> {
     await stopOrphanedLanes();
     await shutDownUnattendedDevices();
     await stopOrphanedAppductDaemons();
+    await stopOrphanedLaneAgentDeviceDaemons();
   } finally {
     reapingLanes = false;
   }
@@ -1269,6 +1276,23 @@ async function stopOrphanedAppductDaemons(): Promise<void> {
     console.info(
       `${new Date().toISOString()} [sim-fleet] lane-reaper`,
       JSON.stringify({ event: "appduct-orphaned", ...daemon }),
+    );
+  }
+}
+
+async function stopOrphanedLaneAgentDeviceDaemons(): Promise<void> {
+  const activeLaneIds = new Set(loadState().sessions.map((lane) => lane.id));
+  const stopped = await stopStaleLaneAgentDeviceDaemons(
+    laneAgentDeviceStateRoot(FLEET_CONFIG.stateDirectory),
+    activeLaneIds,
+  ).catch((error) => {
+    console.error("[sim-fleet] agent-device reaper failed", error);
+    return [];
+  });
+  for (const daemon of stopped) {
+    console.info(
+      `${new Date().toISOString()} [sim-fleet] lane-reaper`,
+      JSON.stringify({ event: "agent-device-orphaned", ...daemon }),
     );
   }
 }

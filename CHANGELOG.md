@@ -53,6 +53,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `lane down` stops the agent-device daemon that ran in the lane's state directory before it deletes
+  that directory; before, the daemon kept running with no lane and no state directory. The lane reaper
+  also stops any agent-device daemon whose lane has ended.
 - `eval "$(simfleet lane up --export)"` and `eval "$(simfleet lane env)"` fail when the command fails:
   it prints `false` on stdout, so the eval returns 1 instead of exporting nothing.
 - The CLI rides out a server restart: it retries a refused connection for up to 30 seconds (reads also
