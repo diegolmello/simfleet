@@ -14,7 +14,7 @@ import {
   iosLaneCandidates,
   pickLaneDevice,
   removeAgentDeviceStateDirectory,
-  sameLaneSlot,
+  occupiesSlot,
   stockPoolMembers,
 } from "../src/lanes";
 import { nativeIdentifierFor } from "../src/native";
@@ -220,19 +220,23 @@ describe("lane stop", () => {
 
 describe("lane slots", () => {
   const myTester = { agent: "claude", sessionId: "me/tester" };
-  const slot = (owner?: typeof me, worktreePath = "/work/feature") =>
+  const slot = (owner: typeof me | null, worktreePath = "/work/feature") =>
     ({ worktreePath, platform: "ios" as const, owner });
+  const lane = (owner?: typeof me, platform?: "ios" | "android") =>
+    ({ worktreePath: "/work/feature", platform, owner });
 
   test("give a session and each of its subagents their own lane in one worktree", () => {
-    expect(sameLaneSlot(slot(me), slot(myTester))).toBe(false);
-    expect(sameLaneSlot(slot(me), slot(other))).toBe(false);
-    expect(sameLaneSlot(slot(me), slot(me))).toBe(true);
+    expect(occupiesSlot(lane(me), slot(myTester))).toBe(false);
+    expect(occupiesSlot(lane(me), slot(other))).toBe(false);
+    expect(occupiesSlot(lane(me), slot(me))).toBe(true);
   });
 
   test("keep a worktree to one lane per platform when an owner is unknown", () => {
-    expect(sameLaneSlot(slot(undefined), slot(me))).toBe(true);
-    expect(sameLaneSlot(slot(me, "/work/other"), slot(me))).toBe(false);
-    expect(sameLaneSlot({ ...slot(me), platform: "android" }, slot(me))).toBe(false);
+    expect(occupiesSlot(lane(undefined), slot(me))).toBe(true);
+    expect(occupiesSlot(lane(me), slot(null))).toBe(true);
+    expect(occupiesSlot(lane(me), slot(me, "/work/other"))).toBe(false);
+    expect(occupiesSlot(lane(me, "android"), slot(me))).toBe(false);
+    expect(occupiesSlot(lane(me, undefined), slot(me))).toBe(true);
   });
 
   test("let a session stop its subagent's lane, never the reverse", () => {

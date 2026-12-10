@@ -90,7 +90,7 @@ export function loadState(): FleetState {
   return { version: 1, sessions: [] };
 }
 
-export function sessionPlatform(session: FleetSession): DevicePlatform {
+export function sessionPlatform(session: Pick<FleetSession, "platform">): DevicePlatform {
   return session.platform || "ios";
 }
 

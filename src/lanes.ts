@@ -146,18 +146,17 @@ export function holdersOtherThan(
 export type LaneSlot = {
   worktreePath: string;
   platform: DevicePlatform;
-  owner?: AgentIdentity | null;
+  owner: AgentIdentity | null;
 };
 
-export function laneSlot(session: FleetSession): LaneSlot {
-  return { worktreePath: session.worktreePath, platform: sessionPlatform(session), owner: session.owner };
-}
-
 /** A lane without an owner (started from the dashboard) shares its worktree with nobody. */
-export function sameLaneSlot(left: LaneSlot, right: LaneSlot): boolean {
-  if (left.worktreePath !== right.worktreePath || left.platform !== right.platform) return false;
-  if (!left.owner || !right.owner) return true;
-  return sameAgent(left.owner, right.owner);
+export function occupiesSlot(
+  lane: Pick<FleetSession, "worktreePath" | "platform" | "owner">,
+  slot: LaneSlot,
+): boolean {
+  if (lane.worktreePath !== slot.worktreePath || sessionPlatform(lane) !== slot.platform) return false;
+  if (!lane.owner || !slot.owner) return true;
+  return sameAgent(lane.owner, slot.owner);
 }
 
 export function laneStopRefusal(

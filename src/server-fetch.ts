@@ -1,4 +1,4 @@
-export const SERVER_RECONNECT_MS = 30_000;
+const SERVER_RECONNECT_MS = 30_000;
 const RECONNECT_INTERVAL_MS = 1_000;
 
 type Fetch = (url: URL, init?: RequestInit) => Promise<Response>;
@@ -19,8 +19,6 @@ export async function fetchWithReconnect(
   options: {
     fetch: Fetch;
     startServer: (() => Promise<void>) | null;
-    reconnectMs?: number;
-    intervalMs?: number;
   },
 ): Promise<Response> {
   let startServer = options.startServer;
@@ -35,9 +33,9 @@ export async function fetchWithReconnect(
         startServer = null;
         continue;
       }
-      deadline ??= Date.now() + (options.reconnectMs ?? SERVER_RECONNECT_MS);
+      deadline ??= Date.now() + SERVER_RECONNECT_MS;
       if (Date.now() >= deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, options.intervalMs ?? RECONNECT_INTERVAL_MS));
+      await new Promise((resolve) => setTimeout(resolve, RECONNECT_INTERVAL_MS));
     }
   }
 }

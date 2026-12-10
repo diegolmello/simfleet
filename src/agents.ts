@@ -275,20 +275,17 @@ export function deviceAttended(
 }
 
 function attachmentSession(attachment: DeviceAttachment, sessions: AgentSession[]): AgentSession {
-  const session = liveSession(attachment, sessions);
-  if (!session) {
-    return {
-      kind: attachment.agent as AgentKind,
-      sessionId: attachment.sessionId,
-      title: attachment.note || attachment.sessionId.slice(0, 8),
-      cwd: "",
-      status: null,
-      statusUpdatedAt: null,
-      pid: null,
-      startedAt: null,
-      updatedAt: null,
-    };
-  }
+  const session = liveSession(attachment, sessions) ?? {
+    kind: attachment.agent as AgentKind,
+    sessionId: attachment.sessionId,
+    title: attachment.note || attachment.sessionId.slice(0, 8),
+    cwd: "",
+    status: null,
+    statusUpdatedAt: null,
+    pid: null,
+    startedAt: null,
+    updatedAt: null,
+  };
   const subagent = subagentName(attachment.sessionId);
   return {
     ...session,

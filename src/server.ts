@@ -84,11 +84,10 @@ import {
   holdersOtherThan,
   laneKindFor,
   lanePoolCandidates,
-  laneSlot,
   laneStopRefusal,
+  occupiesSlot,
   pickLaneDevice,
   removeAgentDeviceStateDirectory,
-  sameLaneSlot,
   stockPoolMembers,
   type LaneDeviceCandidate,
   type LaneKind,
@@ -692,7 +691,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
   const slot: LaneSlot = { worktreePath: worktree.path, platform, owner: input.owner };
   if (
     currentState.sessions.some(
-      (session) => sessionIsActive(session) && sameLaneSlot(laneSlot(session), slot),
+      (session) => sessionIsActive(session) && occupiesSlot(session, slot),
     )
   ) {
     throw new HttpError(`This worktree already has a managed ${platform} lane`, 400);
@@ -759,7 +758,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
   updateState((state) => {
     state.sessions = state.sessions.filter(
       (existing) =>
-        !sameLaneSlot(laneSlot(existing), slot) && existing.simulatorUdid !== session.simulatorUdid,
+        !occupiesSlot(existing, slot) && existing.simulatorUdid !== session.simulatorUdid,
     );
     state.sessions.push(session);
   });
@@ -904,15 +903,8 @@ async function switchLane(
     if (!worktree) throw new HttpError(`Unknown worktree path ${worktreePath}`, 400);
     if (worktree.path === session.worktreePath && sessionIsActive(session)) return session;
     const platform = sessionPlatform(session);
-    const occupied = activeLanes().find(
-      (lane) =>
-        lane.id !== session.id &&
-        sameLaneSlot(laneSlot(lane), {
-          worktreePath: worktree.path,
-          platform,
-          owner: session.owner,
-        }),
-    );
+    const slot: LaneSlot = { worktreePath: worktree.path, platform, owner: session.owner ?? null };
+    const occupied = activeLanes().find((lane) => lane.id !== session.id && occupiesSlot(lane, slot));
     if (occupied) {
       throw new HttpError(`${worktree.path} already has ${platform} lane ${occupied.id}`, 409);
     }
@@ -1022,7 +1014,7 @@ function reserveLane(
       platform: input.platform,
       owner: input.owner,
     };
-    const existing = activeLanes().find((lane) => sameLaneSlot(laneSlot(lane), slot));
+    const existing = activeLanes().find((lane) => occupiesSlot(lane, slot));
     if (existing && !existing.owner) {
       throw new HttpError(
         `This worktree already has ${input.platform} lane ${existing.id}, which has no owner (started from the dashboard); stop it first`,
