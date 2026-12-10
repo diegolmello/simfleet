@@ -1,5 +1,5 @@
 import path from "node:path";
-import { sameAgent, subagentName, type AgentIdentity } from "./identity";
+import { isSubagent, sameAgent, type AgentIdentity } from "./identity";
 import type { DevicePlatform } from "./state";
 
 export type LaneConnection = {
@@ -45,7 +45,7 @@ export type ListedLane = {
 function callerLanes(lanes: ListedLane[], caller: AgentIdentity | null): ListedLane[] {
   if (!caller) return lanes;
   const own = lanes.filter((lane) => lane.owner && sameAgent(lane.owner, caller));
-  if (own.length || subagentName(caller.sessionId) !== null) return own;
+  if (own.length || isSubagent(caller)) return own;
   return lanes;
 }
 

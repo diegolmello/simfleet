@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { controls, leaseSessionId, subagentName, withSubagent } from "../src/identity";
+import { controls, isSubagent, leaseSessionId, subagentName, withSubagent } from "../src/identity";
 
 const session = { agent: "claude", sessionId: "s1" };
 
@@ -16,11 +16,19 @@ describe("subagent identity", () => {
     expect(() => withSubagent(session, "x".repeat(41))).toThrow("SIMFLEET_SUBAGENT");
   });
 
+  test("refuses a session id that already holds the separator", () => {
+    expect(() => withSubagent({ agent: "custom", sessionId: "team/run-1" }, "tester")).toThrow(
+      "without \"/\"",
+    );
+  });
+
   test("keeps the parent's session for the lease and names the subagent", () => {
     expect(leaseSessionId("s1/ios-tester")).toBe("s1");
     expect(leaseSessionId("s1")).toBe("s1");
     expect(subagentName("s1/ios-tester")).toBe("ios-tester");
     expect(subagentName("s1")).toBeNull();
+    expect(isSubagent(withSubagent(session, "tester"))).toBe(true);
+    expect(isSubagent(session)).toBe(false);
   });
 
   test("lets a session control its subagents but not a subagent its parent or siblings", () => {
