@@ -109,7 +109,6 @@ function LaneForm({
                 <span className="font-mono">{candidate.branch}</span>
                 <span className="text-muted-foreground">
                   {" "}· {shortPath(candidate.path)}
-                  {candidate.dirty ? " · dirty" : ""}
                   {laneByWorktree.has(candidate.path) ? " · has lane" : ""}
                 </span>
               </SelectItem>
