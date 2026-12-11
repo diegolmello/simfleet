@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DEFAULT_PROJECT,
   FLEET_CONFIG,
   PROJECT_CONFIG,
   PROJECT_ROOT,
@@ -355,7 +356,7 @@ async function statusPayload() {
   const [memory, worktrees, simulators, metroListeners, topProcesses, emulators, androidToolchain] =
     await Promise.all([
       getHostMemory(),
-      getWorktrees(repoRoot),
+      getWorktrees(DEFAULT_PROJECT),
       getSimulators(processes),
       getMetroListeners(processes),
       getTopProcesses(processes),
@@ -686,7 +687,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
       400,
     );
   }
-  const worktrees = await getWorktrees(repoRoot);
+  const worktrees = await getWorktrees(DEFAULT_PROJECT);
   const worktree = worktrees.find((candidate) => candidate.path === input.worktreePath);
   if (!worktree) throw new HttpError("Unknown worktree path", 400);
   const currentState = loadState();
@@ -727,7 +728,10 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
       throw new HttpError(`Metro port ${port} is already in use`, 409);
     }
   } else if (input.mode === "debug") {
-    port = await allocatePort(input.environment, input.mode, currentState.sessions);
+    port = await allocatePort(
+      DEFAULT_PROJECT.getVariant(input.environment, input.mode).portRange,
+      currentState.sessions,
+    );
   }
   const id = sessionId(worktree.branch, input.simulatorUdid);
   const base: FleetSession = {
@@ -738,7 +742,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
     simulatorUdid: input.simulatorUdid,
     environment: input.environment,
     mode: input.mode,
-    bundleId: nativeIdentifierFor(platform, input.mode),
+    bundleId: nativeIdentifierFor(DEFAULT_PROJECT, platform, input.mode),
     port,
     metroPid: null,
     logPath: logPathFor(id),
@@ -754,7 +758,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
     input.mode === "debug"
       ? {
           ...base,
-          metroPid: startMetro({ ...base, port: port as number }),
+          metroPid: startMetro({ ...base, port: port as number }, DEFAULT_PROJECT),
         }
       : base;
   updateState((state) => {
@@ -902,7 +906,7 @@ async function switchLane(
     if (session.mode !== "debug" || session.port === null) {
       throw new HttpError("Only debug lanes serve Metro; release lanes embed their JS bundle", 409);
     }
-    const worktree = (await getWorktrees(repoRoot)).find(
+    const worktree = (await getWorktrees(DEFAULT_PROJECT)).find(
       (candidate) => candidate.path === worktreePath,
     );
     if (!worktree) throw new HttpError(`Unknown worktree path ${worktreePath}`, 400);
@@ -924,7 +928,7 @@ async function switchLane(
       metroPid: null,
     };
     fs.appendFileSync(session.logPath, `\n[simfleet] lane switch to ${worktree.path}\n`);
-    moved.metroPid = startMetro({ ...moved, port: session.port });
+    moved.metroPid = startMetro({ ...moved, port: session.port }, DEFAULT_PROJECT);
     updateState((state) => {
       state.sessions = state.sessions.map((candidate) => (candidate.id === id ? moved : candidate));
     });
@@ -1370,6 +1374,7 @@ async function launchLane(id: string): Promise<Record<string, unknown>> {
   }
   if (session.mode === "release") {
     const release = await createRebundledRelease(
+      DEFAULT_PROJECT,
       session.worktreePath,
       session.simulatorUdid,
       session.environment,
@@ -1378,7 +1383,7 @@ async function launchLane(id: string): Promise<Record<string, unknown>> {
   }
   fs.appendFileSync(session.logPath, launchMarker(new Date()));
   if (sessionPlatform(session) === "android") {
-    const android = await configureAndLaunchAndroid(session);
+    const android = await configureAndLaunchAndroid(session, DEFAULT_PROJECT);
     return { launched: id, delivery: "metro", platform: "android", ...android };
   }
   await configureAndLaunch(session);
@@ -1677,11 +1682,7 @@ async function portPayload() {
           })),
         nextAvailablePort:
           mode === "debug"
-            ? await allocatePort(
-                environment as Parameters<typeof allocatePort>[0],
-                mode as Parameters<typeof allocatePort>[1],
-                state.sessions,
-              ).catch(() => null)
+            ? await allocatePort(variant.portRange, state.sessions).catch(() => null)
             : null,
       });
     }
@@ -1844,7 +1845,7 @@ const server = Bun.serve<ControlSocketData>({
           return errorResponse("name and branch are required; startPoint is optional");
         }
         const worktree = createFleetWorktree(
-          repoRoot,
+          DEFAULT_PROJECT,
           input.name,
           input.branch,
           input.startPoint || "HEAD",
@@ -1859,11 +1860,11 @@ const server = Bun.serve<ControlSocketData>({
         if (!worktreePath || !isBuildMode(mode)) {
           return errorResponse("worktreePath and mode=debug|release are required");
         }
-        const worktrees = await getWorktrees(repoRoot);
+        const worktrees = await getWorktrees(DEFAULT_PROJECT);
         if (!worktrees.some((candidate) => candidate.path === worktreePath)) {
           return errorResponse("Unknown worktree path");
         }
-        return json(await nativeBuildPlan(worktreePath, mode, simulatorUdid));
+        return json(await nativeBuildPlan(DEFAULT_PROJECT, worktreePath, mode, simulatorUdid));
       }
       if (request.method === "POST" && url.pathname === "/api/v1/native-builds/ensure") {
         const input = await body(request);
@@ -1874,7 +1875,7 @@ const server = Bun.serve<ControlSocketData>({
         ) {
           return errorResponse("worktreePath, simulatorUdid, and mode=debug|release are required");
         }
-        const worktrees = await getWorktrees(repoRoot);
+        const worktrees = await getWorktrees(DEFAULT_PROJECT);
         if (!worktrees.some((candidate) => candidate.path === input.worktreePath)) {
           return errorResponse("Unknown worktree path");
         }
@@ -1889,7 +1890,7 @@ const server = Bun.serve<ControlSocketData>({
           startedAt: new Date().toISOString(),
         };
         nativeEnsureJobs.set(id, job);
-        void ensureNativeShell(input.worktreePath, input.simulatorUdid, input.mode, {
+        void ensureNativeShell(DEFAULT_PROJECT, input.worktreePath, input.simulatorUdid, input.mode, {
           force: input.force === true,
         }).then(
           (result) => {

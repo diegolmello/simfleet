@@ -17,6 +17,7 @@ import {
   occupiesSlot,
   stockPoolMembers,
 } from "../src/lanes";
+import { DEFAULT_PROJECT } from "../src/config";
 import { nativeIdentifierFor } from "../src/native";
 
 const me = { agent: "claude", sessionId: "me" };
@@ -247,8 +248,8 @@ describe("lane slots", () => {
 
 describe("lane app id", () => {
   test("is the bundle identifier on iOS and the Android package on Android", () => {
-    expect(nativeIdentifierFor("ios", "release")).toBe("com.example.fixture");
-    expect(nativeIdentifierFor("android", "release")).toBe("com.example.fixture.android");
+    expect(nativeIdentifierFor(DEFAULT_PROJECT, "ios", "release")).toBe("com.example.fixture");
+    expect(nativeIdentifierFor(DEFAULT_PROJECT, "android", "release")).toBe("com.example.fixture.android");
   });
 });
 

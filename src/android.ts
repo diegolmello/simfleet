@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { FRAMEWORK, PROJECT_CONFIG, androidPackageFor, getVariant } from "./config";
+import { PROJECT_CONFIG, type Variant } from "./config";
+import type { Project } from "./project";
 import { claimedEmulatorConsolePorts, holdingPorts } from "./emulator-ports";
 import type { FleetSession } from "./state";
 import { getProcesses, run } from "./system";
@@ -885,8 +886,12 @@ async function pinDebugHttpHost(
   if (write.exitCode !== 0) throw commandError(write, "Could not set the app's Metro host");
 }
 
-async function launcherComponent(adbPath: string, serial: string, packageName: string): Promise<string> {
-  const configured = PROJECT_CONFIG.android?.activity;
+async function launcherComponent(
+  adbPath: string,
+  serial: string,
+  packageName: string,
+  configured: string | undefined,
+): Promise<string> {
   if (configured) return configured.includes("/") ? configured : `${packageName}/${configured}`;
   const resolved = await adb(adbPath, [
     "-s",
@@ -916,11 +921,9 @@ async function devClientScheme(
   adbPath: string,
   serial: string,
   packageName: string,
-  session: FleetSession
+  session: FleetSession,
+  variant: Variant & { legacySchemes?: string[] },
 ): Promise<string> {
-  const variant = getVariant(session.environment, session.mode) as ReturnType<typeof getVariant> & {
-    legacySchemes?: string[];
-  };
   const dump = await adb(adbPath, ["-s", serial, "shell", "dumpsys", "package", packageName]);
   const registered = new Set(
     [...dump.stdout.matchAll(/Scheme:\s*"([^"]+)"/g)].map((match) => match[1])
@@ -946,10 +949,11 @@ async function devClientScheme(
  */
 export async function configureAndLaunchAndroid(
   session: FleetSession,
+  project: Project,
 ): Promise<{ serial: string; package: string; scheme: string | null }> {
   if (session.port === null) throw new Error("A debug lane requires a Metro port");
   const { adbPath, serial } = await requireSerial(session.simulatorUdid);
-  const packageName = androidPackageFor(session.mode);
+  const packageName = project.androidPackageFor(session.mode);
   const installed = await adb(adbPath, ["-s", serial, "shell", "pm", "path", packageName]);
   if (!installed.stdout.includes("package:")) {
     throw new DeviceStateError(
@@ -965,16 +969,27 @@ export async function configureAndLaunchAndroid(
   ]);
   if (reverse.exitCode !== 0) throw commandError(reverse, "adb reverse failed");
   await adb(adbPath, ["-s", serial, "shell", "am", "force-stop", packageName]);
-  if (FRAMEWORK === "react-native") {
+  if (project.framework === "react-native") {
     await pinDebugHttpHost(adbPath, serial, packageName, session.port);
-    const component = await launcherComponent(adbPath, serial, packageName);
+    const component = await launcherComponent(
+      adbPath,
+      serial,
+      packageName,
+      project.config.android?.activity,
+    );
     const launch = await adb(adbPath, ["-s", serial, "shell", "am", "start", "-W", "-n", component]);
     if (launch.exitCode !== 0 || /Error:/.test(launch.stdout)) {
       throw Object.assign(commandError(launch, "Android launch failed"), { status: 409 });
     }
     return { serial, package: packageName, scheme: null };
   }
-  const scheme = await devClientScheme(adbPath, serial, packageName, session);
+  const scheme = await devClientScheme(
+    adbPath,
+    serial,
+    packageName,
+    session,
+    project.getVariant(session.environment, session.mode),
+  );
   const bundleUrl = encodeURIComponent(`http://127.0.0.1:${session.port}`);
   const launch = await adb(adbPath, [
     "-s",

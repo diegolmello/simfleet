@@ -3,15 +3,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import {
-  FLEET_CONFIG,
-  FRAMEWORK,
-  PROJECT_CONFIG,
-  getVariant,
-  projectBundleEnv,
-  type AppEnvironment,
-  type BuildMode,
-} from "./config";
+import { FLEET_CONFIG } from "./config";
+import type { Project } from "./project";
 import type { FleetSession } from "./state";
 
 type ProcessInfo = {
@@ -311,7 +304,8 @@ async function gitDirty(worktreePath: string): Promise<boolean> {
   return result.stdout.trim().length > 0;
 }
 
-export async function getWorktrees(repoRoot: string): Promise<WorktreeInfo[]> {
+export async function getWorktrees(project: Project): Promise<WorktreeInfo[]> {
+  const repoRoot = project.root;
   const candidates = new Set<string>();
   const listed = await run("git", ["-C", repoRoot, "worktree", "list", "--porcelain"]);
   for (const line of listed.stdout.split("\n")) {
@@ -320,7 +314,7 @@ export async function getWorktrees(repoRoot: string): Promise<WorktreeInfo[]> {
 
   // Some projects historically kept checkouts directly under $HOME. Surface
   // those old lanes for migration, but only directories that are Git checkouts.
-  const legacyPrefixes = PROJECT_CONFIG.worktrees?.legacyHomePrefixes || [];
+  const legacyPrefixes = project.config.worktrees?.legacyHomePrefixes || [];
   for (const entry of legacyPrefixes.length
     ? fs.readdirSync(os.homedir(), { withFileTypes: true })
     : []) {
@@ -528,11 +522,10 @@ export async function startBrowserControl(): Promise<BrowserControl> {
 }
 
 export async function allocatePort(
-  environment: AppEnvironment,
-  mode: BuildMode,
+  portRange: readonly [number, number],
   sessions: FleetSession[],
 ): Promise<number> {
-  const [start, end] = getVariant(environment, mode).portRange;
+  const [start, end] = portRange;
   const leased = new Set(
     sessions
       .filter(
@@ -556,20 +549,23 @@ export function isProcessRunning(pid: number): boolean {
   }
 }
 
-function metroCommand(session: FleetSession & { port: number }): [string, string[]] {
-  const binaryName = FRAMEWORK === "react-native" ? "react-native" : "expo";
+function metroCommand(
+  session: FleetSession & { port: number },
+  project: Project,
+): [string, string[]] {
+  const binaryName = project.framework === "react-native" ? "react-native" : "expo";
   const binary = path.join(session.worktreePath, "node_modules", ".bin", binaryName);
   if (!fs.existsSync(binary)) {
     throw new Error(`${binaryName} CLI is missing in ${session.worktreePath}/node_modules`);
   }
   const shared = ["--port", String(session.port), "--max-workers", String(FLEET_CONFIG.metroMaxWorkers)];
-  return FRAMEWORK === "react-native"
+  return project.framework === "react-native"
     ? [binary, ["start", "--host", FLEET_CONFIG.host, ...shared]]
     : [binary, ["start", "--dev-client", "--localhost", ...shared]];
 }
 
-export function startMetro(session: FleetSession & { port: number }): number {
-  const [binary, args] = metroCommand(session);
+export function startMetro(session: FleetSession & { port: number }, project: Project): number {
+  const [binary, args] = metroCommand(session, project);
   const log = fs.openSync(session.logPath, "a");
   const child = spawn(
     binary,
@@ -580,7 +576,7 @@ export function startMetro(session: FleetSession & { port: number }): number {
       env: {
         ...process.env,
         NODE_ENV: "development",
-        ...projectBundleEnv({
+        ...project.bundleEnv({
           environment: session.environment,
           mode: session.mode,
           port: session.port,

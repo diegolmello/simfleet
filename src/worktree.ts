@@ -2,18 +2,23 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { PROJECT_CONFIG } from "./config";
+import type { Project } from "./project";
+import type { ProjectConfigFile } from "./project-config";
 
 // Files carrying the fleet overlay on top of the base ref. The overlay is
 // applied as a patch against baseRef, never as a file copy: a lane worktree
 // keeps its own branch content, and a branch that predates the base must not
 // be handed newer source that references modules it does not have.
-const worktreeConfig = PROJECT_CONFIG.worktrees || {};
-const FLEET_BASE_REF = worktreeConfig.baseRef || "origin/main";
-const overlayFiles = worktreeConfig.overlayFiles || [];
-const removedLegacyFleetFiles = worktreeConfig.removedFiles || [];
-const sharedFleetPaths = worktreeConfig.sharedPaths || [".sim-fleet", "node_modules"];
-const linkedSkills = worktreeConfig.skills || [];
+export function worktreeSettings(config: ProjectConfigFile) {
+  const worktrees = config.worktrees || {};
+  return {
+    baseRef: worktrees.baseRef || "origin/main",
+    overlayFiles: worktrees.overlayFiles || [],
+    removedFiles: worktrees.removedFiles || [],
+    sharedPaths: worktrees.sharedPaths || [".sim-fleet", "node_modules"],
+    skills: worktrees.skills || [],
+  };
+}
 
 function runGit(repoRoot: string, args: string[]): string {
   const result = spawnSync("git", ["-C", repoRoot, ...args], {
@@ -59,13 +64,14 @@ function createSharedLink(repoRoot: string, worktreePath: string, relativePath: 
 
 function applyFleetOverlay(
   repoRoot: string,
+  baseRef: string,
   worktreePath: string,
   relativePath: string,
 ): "applied" | "unchanged" | "skipped" {
   const source = path.join(repoRoot, relativePath);
   if (!fs.existsSync(source)) throw new Error(`Fleet bootstrap source is missing: ${source}`);
 
-  const patch = runGit(repoRoot, ["diff", FLEET_BASE_REF, "HEAD", "--", relativePath]);
+  const patch = runGit(repoRoot, ["diff", baseRef, "HEAD", "--", relativePath]);
   if (patch === "") return "unchanged";
 
   const destination = path.join(worktreePath, relativePath);
@@ -83,7 +89,7 @@ function applyFleetOverlay(
   // else is merged so the branch's own edits survive.
   const baseVersion = spawnSync(
     "git",
-    ["-C", repoRoot, "show", `${FLEET_BASE_REF}:${relativePath}`],
+    ["-C", repoRoot, "show", `${baseRef}:${relativePath}`],
     {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -113,22 +119,24 @@ function applyFleetOverlay(
   return "skipped";
 }
 
-export function prepareFleetWorktree(repoRoot: string, worktreePath: string): string[] {
+export function prepareFleetWorktree(project: Project, worktreePath: string): string[] {
+  const repoRoot = project.root;
+  const settings = worktreeSettings(project.config);
   const skipped: string[] = [];
-  for (const relativePath of overlayFiles) {
-    if (applyFleetOverlay(repoRoot, worktreePath, relativePath) === "skipped") {
+  for (const relativePath of settings.overlayFiles) {
+    if (applyFleetOverlay(repoRoot, settings.baseRef, worktreePath, relativePath) === "skipped") {
       skipped.push(relativePath);
     }
   }
-  for (const relativePath of sharedFleetPaths) {
+  for (const relativePath of settings.sharedPaths) {
     createSharedLink(repoRoot, worktreePath, relativePath);
   }
-  for (const relativePath of removedLegacyFleetFiles) {
+  for (const relativePath of settings.removedFiles) {
     fs.rmSync(path.join(worktreePath, relativePath), { force: true });
   }
 
   // Agents in the new worktree must see the same skills as the main checkout.
-  for (const skill of linkedSkills) {
+  for (const skill of settings.skills) {
     const source = path.join(repoRoot, skill);
     if (!fs.existsSync(source)) continue;
     for (const agentDirectory of [".claude", ".codex"]) {
@@ -142,7 +150,7 @@ export function prepareFleetWorktree(repoRoot: string, worktreePath: string): st
 }
 
 export function createFleetWorktree(
-  repoRoot: string,
+  project: Project,
   slug: string,
   branch: string,
   startPoint = "HEAD",
@@ -153,6 +161,7 @@ export function createFleetWorktree(
   prepared: true;
   overlaySkipped: string[];
 } {
+  const repoRoot = project.root;
   const worktreePath = fleetWorktreePath(repoRoot, slug);
   if (fs.existsSync(worktreePath)) throw new Error(`Worktree path already exists: ${worktreePath}`);
   runGit(repoRoot, ["check-ref-format", "--branch", branch]);
@@ -166,6 +175,6 @@ export function createFleetWorktree(
   if (existingBranch.status === 0) throw new Error(`Branch already exists: ${branch}`);
 
   runGit(repoRoot, ["worktree", "add", "-b", branch, worktreePath, startPoint]);
-  const overlaySkipped = prepareFleetWorktree(repoRoot, worktreePath);
+  const overlaySkipped = prepareFleetWorktree(project, worktreePath);
   return { path: worktreePath, branch, startPoint, prepared: true, overlaySkipped };
 }
