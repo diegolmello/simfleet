@@ -1,79 +1,49 @@
+import fs from "node:fs";
 import path from "node:path";
-import { isProcessRunning, run } from "./system";
+import { run } from "./system";
 
-export type LaneAgentDeviceDaemon = { pid: number; laneId: string };
+export type AgentDeviceRelease =
+  | { laneId: string; released: true }
+  | { laneId: string; released: false; error: string };
 
-const DAEMON_SCRIPT_PATTERN = "/agent-device/dist/src/internal/daemon\\.js";
-const DAEMON_COMMAND = new RegExp(`${DAEMON_SCRIPT_PATTERN}(?:\\s|$)`);
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+async function stopAgentDeviceDaemon(stateDirectory: string): Promise<string | null> {
+  try {
+    const result = await run("agent-device", ["daemon", "stop", "--state-dir", stateDirectory], {
+      timeoutMs: 30_000,
+    });
+    return result.exitCode === 0 ? null : result.stderr.trim() || result.stdout.trim();
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
-export function parseLaneAgentDeviceDaemons(
-  psOutput: string,
+export async function releaseLaneAgentDeviceState(stateDirectory: string): Promise<AgentDeviceRelease> {
+  const laneId = path.basename(stateDirectory);
+  if (!fs.existsSync(stateDirectory)) return { laneId, released: true };
+  const error = await stopAgentDeviceDaemon(stateDirectory);
+  if (error !== null) return { laneId, released: false, error };
+  fs.rmSync(stateDirectory, { recursive: true, force: true });
+  return { laneId, released: true };
+}
+
+export function endedLaneStateDirectories(
   laneStateRoot: string,
-): LaneAgentDeviceDaemon[] {
-  const laneStateDirectory = new RegExp(
-    `(?:^|\\s)AGENT_DEVICE_STATE_DIR=${escapeRegExp(path.resolve(laneStateRoot))}/([^\\s/]+)(?:\\s|$)`,
+  activeLaneIds: () => ReadonlySet<string>,
+): string[] {
+  if (!fs.existsSync(laneStateRoot)) return [];
+  const laneIds = fs
+    .readdirSync(laneStateRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+  const active = activeLaneIds();
+  return laneIds.filter((laneId) => !active.has(laneId)).map((laneId) => path.join(laneStateRoot, laneId));
+}
+
+export async function releaseEndedLaneAgentDeviceStates(
+  laneStateRoot: string,
+  activeLaneIds: () => ReadonlySet<string>,
+): Promise<AgentDeviceRelease[]> {
+  return Promise.all(
+    endedLaneStateDirectories(laneStateRoot, activeLaneIds).map(releaseLaneAgentDeviceState),
   );
-  const daemons: LaneAgentDeviceDaemon[] = [];
-  for (const line of psOutput.split("\n")) {
-    const match = line.match(/^\s*(\d+)\s+(.+)$/);
-    if (!match || !DAEMON_COMMAND.test(match[2])) continue;
-    const laneId = match[2].match(laneStateDirectory)?.[1];
-    if (laneId) daemons.push({ pid: Number(match[1]), laneId });
-  }
-  return daemons;
-}
-
-export function staleLaneAgentDeviceDaemons(
-  daemons: LaneAgentDeviceDaemon[],
-  activeLaneIds: ReadonlySet<string>,
-): LaneAgentDeviceDaemon[] {
-  return daemons.filter((daemon) => !activeLaneIds.has(daemon.laneId));
-}
-
-async function laneAgentDeviceDaemons(laneStateRoot: string): Promise<LaneAgentDeviceDaemon[]> {
-  const candidates = await run("pgrep", ["-f", DAEMON_SCRIPT_PATTERN]);
-  const pids = candidates.stdout.split("\n").map((pid) => pid.trim()).filter((pid) => /^\d+$/.test(pid));
-  if (pids.length === 0) return [];
-  const listing = await run("ps", ["-wwE", "-o", "pid=,command=", "-p", pids.join(",")]);
-  return parseLaneAgentDeviceDaemons(listing.stdout, laneStateRoot);
-}
-
-function terminate(daemons: LaneAgentDeviceDaemon[]): LaneAgentDeviceDaemon[] {
-  for (const daemon of daemons) {
-    try {
-      process.kill(daemon.pid, "SIGTERM");
-    } catch {
-      // The daemon exited between the listing and the signal.
-    }
-  }
-  return daemons;
-}
-
-async function waitForExit(daemons: LaneAgentDeviceDaemon[], timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (daemons.some(({ pid }) => isProcessRunning(pid)) && Date.now() < deadline) {
-    await Bun.sleep(50);
-  }
-}
-
-export async function stopLaneAgentDeviceDaemon(
-  laneStateRoot: string,
-  laneId: string,
-): Promise<LaneAgentDeviceDaemon[]> {
-  const daemons = await laneAgentDeviceDaemons(laneStateRoot);
-  const stopped = terminate(daemons.filter((daemon) => daemon.laneId === laneId));
-  await waitForExit(stopped, 5_000);
-  return stopped;
-}
-
-export async function stopStaleLaneAgentDeviceDaemons(
-  laneStateRoot: string,
-  activeLaneIds: ReadonlySet<string>,
-): Promise<LaneAgentDeviceDaemon[]> {
-  const daemons = await laneAgentDeviceDaemons(laneStateRoot);
-  return terminate(staleLaneAgentDeviceDaemons(daemons, activeLaneIds));
 }

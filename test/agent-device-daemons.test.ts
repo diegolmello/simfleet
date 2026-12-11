@@ -1,90 +1,123 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, test } from "bun:test";
 import {
-  parseLaneAgentDeviceDaemons,
-  staleLaneAgentDeviceDaemons,
-  stopLaneAgentDeviceDaemon,
+  endedLaneStateDirectories,
+  releaseLaneAgentDeviceState,
 } from "../src/agent-device-daemons";
-import { isProcessRunning } from "../src/system";
 
-const laneRoot = "/Users/me/Library/Application Support/app Sim Fleet/agent-device";
-const daemonCommand =
-  "/opt/homebrew/Cellar/node/26.3.1/bin/node /opt/homebrew/lib/node_modules/agent-device/dist/src/internal/daemon.js";
+let fixtureRoot: string;
+let laneStateRoot: string;
+let callLog: string;
+let binDirectory: string;
 
-describe("lane agent-device daemons", () => {
-  test("parse daemons whose state directory is a lane under a root with spaces", () => {
-    const listing = [
-      `  1537 ${daemonCommand} AGENT_DEVICE_STATE_DIR=${laneRoot}/perf-markdown-Pixel_AP-mx4psmgk AGENT_DEVICE_PLATFORM=android HOME=/Users/me`,
-      ` 25480 ${daemonCommand} HOME=/Users/me AGENT_DEVICE_STATE_DIR=${laneRoot}/feat-push-9215283A-mx6k59pq`,
-    ].join("\n");
-    expect(parseLaneAgentDeviceDaemons(listing, laneRoot)).toEqual([
-      { pid: 1537, laneId: "perf-markdown-Pixel_AP-mx4psmgk" },
-      { pid: 25480, laneId: "feat-push-9215283A-mx6k59pq" },
+const daemonsModule = path.join(import.meta.dir, "..", "src", "agent-device-daemons.ts");
+
+function installFakeAgentDevice(exitCode: number): void {
+  const script = path.join(binDirectory, "agent-device");
+  fs.writeFileSync(
+    script,
+    `#!/bin/sh\necho "$@" >> "${callLog}"\n[ ${exitCode} -eq 0 ] || echo "retirement could not be confirmed" >&2\nexit ${exitCode}\n`,
+  );
+  fs.chmodSync(script, 0o755);
+}
+
+async function withFakeAgentDevice(call: string): Promise<unknown> {
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `const daemons = await import(${JSON.stringify(daemonsModule)}); console.log(JSON.stringify(await daemons.${call}));`,
+    ],
+    { env: { ...process.env, PATH: `${binDirectory}:${process.env.PATH}` }, stdout: "pipe" },
+  );
+  return JSON.parse(await new Response(child.stdout).text());
+}
+
+function laneFolder(laneId: string): string {
+  const directory = path.join(laneStateRoot, laneId);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, "daemon.json"), "{}");
+  return directory;
+}
+
+beforeEach(() => {
+  fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet daemons-"));
+  laneStateRoot = path.join(fixtureRoot, "state root", "agent-device");
+  callLog = path.join(fixtureRoot, "calls.log");
+  binDirectory = path.join(fixtureRoot, "bin");
+  fs.mkdirSync(binDirectory);
+});
+
+afterEach(() => {
+  fs.rmSync(fixtureRoot, { recursive: true, force: true });
+});
+
+describe("releaseLaneAgentDeviceState", () => {
+  test("asks agent-device to stop the lane's daemon, then removes the lane's folder", async () => {
+    installFakeAgentDevice(0);
+    const directory = laneFolder("lane-ended");
+
+    expect(
+      await withFakeAgentDevice(`releaseLaneAgentDeviceState(${JSON.stringify(directory)})`),
+    ).toEqual({ laneId: "lane-ended", released: true });
+    expect(fs.readFileSync(callLog, "utf8")).toBe(`daemon stop --state-dir ${directory}\n`);
+    expect(fs.existsSync(directory)).toBe(false);
+  });
+
+  test("keeps the folder when the daemon could not be stopped, so a later pass can retry", async () => {
+    installFakeAgentDevice(1);
+    const directory = laneFolder("lane-ended");
+
+    expect(
+      await withFakeAgentDevice(`releaseLaneAgentDeviceState(${JSON.stringify(directory)})`),
+    ).toEqual({
+      laneId: "lane-ended",
+      released: false,
+      error: "retirement could not be confirmed",
+    });
+    expect(fs.existsSync(directory)).toBe(true);
+  });
+
+  test("has nothing to stop when the lane never made a folder", async () => {
+    expect(await releaseLaneAgentDeviceState(path.join(laneStateRoot, "lane-unused"))).toEqual({
+      laneId: "lane-unused",
+      released: true,
+    });
+    expect(fs.existsSync(callLog)).toBe(false);
+  });
+});
+
+describe("ended lane folders", () => {
+  test("are the folders of lanes that are no longer active", async () => {
+    installFakeAgentDevice(0);
+    laneFolder("lane-live");
+    const ended = laneFolder("lane-ended");
+    fs.writeFileSync(path.join(laneStateRoot, "stray-file"), "");
+
+    expect(endedLaneStateDirectories(laneStateRoot, () => new Set(["lane-live"]))).toEqual([ended]);
+    expect(
+      await withFakeAgentDevice(
+        `releaseEndedLaneAgentDeviceStates(${JSON.stringify(laneStateRoot)}, () => new Set(["lane-live"]))`,
+      ),
+    ).toEqual([{ laneId: "lane-ended", released: true }]);
+    expect(fs.readdirSync(laneStateRoot).sort()).toEqual(["lane-live", "stray-file"]);
+  });
+
+  test("are listed before the active lanes are read, so a lane that starts meanwhile keeps its folder", () => {
+    laneFolder("lane-ended");
+    const activeLaneIds = () => {
+      laneFolder("lane-starting");
+      return new Set(["lane-starting"]);
+    };
+
+    expect(endedLaneStateDirectories(laneStateRoot, activeLaneIds)).toEqual([
+      path.join(laneStateRoot, "lane-ended"),
     ]);
   });
 
-  test("ignore daemons outside the lane root and agent-device commands that are not the daemon", () => {
-    const listing = [
-      ` 113 ${daemonCommand} AGENT_DEVICE_STATE_DIR=/w/one/.scratch/qa/agent-device-state HOME=/Users/me`,
-      ` 114 ${daemonCommand} HOME=/Users/me`,
-      ` 115 ${daemonCommand} AGENT_DEVICE_STATE_DIR=${laneRoot}-other/lane-a HOME=/Users/me`,
-      ` 116 ${daemonCommand} AGENT_DEVICE_STATE_DIR=${laneRoot}/lane-a/nested HOME=/Users/me`,
-      ` 117 node /opt/homebrew/bin/agent-device mcp AGENT_DEVICE_STATE_DIR=${laneRoot}/lane-a`,
-      ` 118 grep internal/daemon.js AGENT_DEVICE_STATE_DIR=${laneRoot}/lane-a`,
-    ].join("\n");
-    expect(parseLaneAgentDeviceDaemons(listing, laneRoot)).toEqual([]);
-  });
-
-  test("a daemon is stale once its lane is no longer active", () => {
-    const daemons = [
-      { pid: 1, laneId: "live" },
-      { pid: 2, laneId: "ended" },
-    ];
-    expect(staleLaneAgentDeviceDaemons(daemons, new Set(["live"])).map(({ pid }) => pid)).toEqual([2]);
-  });
-
-  test("stopping a lane ends only that lane's daemon, after the daemon writes its shutdown record", async () => {
-    const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet daemons-"));
-    const daemonScript = path.join(fixtureRoot, "agent-device", "dist", "src", "internal", "daemon.js");
-    fs.mkdirSync(path.dirname(daemonScript), { recursive: true });
-    fs.writeFileSync(
-      daemonScript,
-      [
-        'const fs = require("node:fs");',
-        'const path = require("node:path");',
-        'process.on("SIGTERM", () => setTimeout(() => {',
-        '  fs.mkdirSync(process.env.AGENT_DEVICE_STATE_DIR, { recursive: true });',
-        '  fs.writeFileSync(path.join(process.env.AGENT_DEVICE_STATE_DIR, "shutdown.log"), "done");',
-        "  process.exit(0);",
-        "}, 300));",
-        'console.log("ready");',
-        "setInterval(() => {}, 1000);",
-      ].join("\n"),
-    );
-    const stateRoot = path.join(fixtureRoot, "state root", "agent-device");
-    const startDaemon = async (laneId: string) => {
-      const daemon = Bun.spawn([process.execPath, daemonScript], {
-        env: { ...process.env, AGENT_DEVICE_STATE_DIR: path.join(stateRoot, laneId) },
-        stdout: "pipe",
-        stderr: "ignore",
-      });
-      await daemon.stdout.getReader().read();
-      return daemon;
-    };
-    const endedLane = await startDaemon("lane-ended");
-    const otherLane = await startDaemon("lane-other");
-    try {
-      const stopped = await stopLaneAgentDeviceDaemon(stateRoot, "lane-ended");
-      expect(stopped).toEqual([{ pid: endedLane.pid, laneId: "lane-ended" }]);
-      expect(fs.existsSync(path.join(stateRoot, "lane-ended", "shutdown.log"))).toBe(true);
-      await endedLane.exited;
-      expect(isProcessRunning(otherLane.pid)).toBe(true);
-    } finally {
-      endedLane.kill();
-      otherLane.kill();
-      fs.rmSync(fixtureRoot, { recursive: true, force: true });
-    }
+  test("are none when no lane has made a folder yet", () => {
+    expect(endedLaneStateDirectories(laneStateRoot, () => new Set())).toEqual([]);
   });
 });

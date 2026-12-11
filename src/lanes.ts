@@ -204,10 +204,6 @@ export function createAgentDeviceStateDirectory(stateRoot: string, laneId: strin
   return directory;
 }
 
-export function removeAgentDeviceStateDirectory(stateRoot: string, laneId: string): void {
-  fs.rmSync(agentDeviceStateDirectory(stateRoot, laneId), { recursive: true, force: true });
-}
-
 function runtimeVersion(text = ""): number[] {
   return (text.match(/\d+/g) || []).map(Number);
 }

@@ -13,7 +13,6 @@ import {
   laneStopRefusal,
   iosLaneCandidates,
   pickLaneDevice,
-  removeAgentDeviceStateDirectory,
   occupiesSlot,
   stockPoolMembers,
 } from "../src/lanes";
@@ -273,14 +272,12 @@ describe("agent-device environment", () => {
 });
 
 describe("agent-device state directory", () => {
-  test("is created per lane under the fleet state directory and removed with the lane", () => {
+  test("is created per lane under the fleet state directory", () => {
     const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet-lanes-"));
     const directory = createAgentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1");
     expect(directory).toBe(agentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1"));
     expect(directory.startsWith(stateRoot)).toBe(true);
-    fs.writeFileSync(path.join(directory, "session.json"), "{}");
-    removeAgentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1");
-    expect(fs.existsSync(directory)).toBe(false);
-    expect(fs.existsSync(stateRoot)).toBe(true);
+    expect(fs.statSync(directory).isDirectory()).toBe(true);
+    fs.rmSync(stateRoot, { recursive: true, force: true });
   });
 });
