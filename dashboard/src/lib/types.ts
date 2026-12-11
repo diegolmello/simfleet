@@ -91,7 +91,7 @@ export type Lane = {
   healthy: boolean;
 };
 
-export type Worktree = { path: string; branch: string; dirty: boolean };
+export type Worktree = { path: string; branch: string };
 
 export type Variant = {
   appName: string;

@@ -352,6 +352,49 @@ function sessionIsActive(session: FleetSession): boolean {
   );
 }
 
+function agentsByDevice(
+  simulators: { udid: string }[],
+  emulators: { avd: string }[],
+  sessions: FleetSession[],
+  agentSessions: ReturnType<typeof getAgentSessions>,
+) {
+  return attributeAgents(
+    [
+      ...simulators.map((simulator) => simulator.udid),
+      ...emulators.map((emulator) => emulator.avd),
+    ],
+    sessions.filter(sessionIsActive),
+    agentSessions,
+  );
+}
+
+async function agentsPayload() {
+  const processes = await getProcesses();
+  const [simulators, emulators] = await Promise.all([
+    getSimulators(processes),
+    getEmulators(processes).catch(() => []),
+  ]);
+  const agentSessions = getAgentSessions();
+  const deviceAgents = agentsByDevice(simulators, emulators, loadState().sessions, agentSessions);
+  const devices = [
+    ...simulators.map((device) => ({
+      platform: "ios",
+      deviceId: device.udid,
+      name: device.name,
+      state: device.state,
+      agents: deviceAgents.get(device.udid) || [],
+    })),
+    ...emulators.map((device) => ({
+      platform: "android",
+      deviceId: device.avd,
+      name: device.displayName,
+      state: device.state,
+      agents: deviceAgents.get(device.avd) || [],
+    })),
+  ];
+  return { sessions: agentSessions, devices };
+}
+
 async function statusPayload() {
   const processes = await getProcesses();
   const [memory, worktrees, simulators, metroListeners, topProcesses, emulators, androidToolchain] =
@@ -380,14 +423,7 @@ async function statusPayload() {
     (state.unhealthyDevices || []).map((entry) => [entry.deviceId, entry]),
   );
   const agentSessions = getAgentSessions();
-  const deviceAgents = attributeAgents(
-    [
-      ...simulators.map((simulator) => simulator.udid),
-      ...emulators.map((emulator) => emulator.avd),
-    ],
-    state.sessions.filter(sessionIsActive),
-    agentSessions,
-  );
+  const deviceAgents = agentsByDevice(simulators, emulators, state.sessions, agentSessions);
   const sessions = await Promise.all(
     state.sessions.map(async (session) => ({
       ...session,
@@ -1961,24 +1997,7 @@ const server = Bun.serve<ControlSocketData>({
         );
       }
       if (request.method === "GET" && url.pathname === "/api/v1/agents") {
-        const status = await readStatusPayload();
-        const devices = [
-          ...status.simulators.map((device) => ({
-            platform: "ios",
-            deviceId: device.udid,
-            name: device.name,
-            state: device.state,
-            agents: device.agents,
-          })),
-          ...status.emulators.map((device) => ({
-            platform: "android",
-            deviceId: device.avd,
-            name: device.displayName,
-            state: device.state,
-            agents: device.agents,
-          })),
-        ];
-        return json({ sessions: status.agentSessions, devices });
+        return json(await agentsPayload());
       }
       const claimMatch = url.pathname.match(/^\/api\/v1\/devices\/([^/]+)\/claim$/);
       if (claimMatch && (request.method === "POST" || request.method === "DELETE")) {

@@ -27,7 +27,6 @@ type ProcessInfo = {
 export type WorktreeInfo = {
   path: string;
   branch: string;
-  dirty: boolean;
 };
 
 export type SimulatorInfo = {
@@ -300,44 +299,47 @@ async function gitBranch(worktreePath: string): Promise<string> {
   return result.stdout.trim() || "detached";
 }
 
-async function gitDirty(worktreePath: string): Promise<boolean> {
-  const result = await run("git", [
-    "-C",
-    worktreePath,
-    "status",
-    "--porcelain",
-    "--untracked-files=no",
-  ]);
-  return result.stdout.trim().length > 0;
+function parseWorktreeList(porcelain: string): WorktreeInfo[] {
+  return porcelain
+    .split("\n\n")
+    .map((block) => block.split("\n"))
+    .flatMap((lines) => {
+      const worktreeLine = lines.find((line) => line.startsWith("worktree "));
+      if (!worktreeLine) return [];
+      const branchLine = lines.find((line) => line.startsWith("branch "));
+      return [
+        {
+          path: worktreeLine.slice("worktree ".length),
+          branch: branchLine ? branchLine.slice("branch ".length).replace(/^refs\/heads\//, "") : "detached",
+        },
+      ];
+    });
 }
 
 export async function getWorktrees(repoRoot: string): Promise<WorktreeInfo[]> {
-  const candidates = new Set<string>();
   const listed = await run("git", ["-C", repoRoot, "worktree", "list", "--porcelain"]);
-  for (const line of listed.stdout.split("\n")) {
-    if (line.startsWith("worktree ")) candidates.add(line.slice("worktree ".length));
-  }
+  const worktrees = parseWorktreeList(listed.stdout);
+  const listedPaths = new Set(worktrees.map((worktree) => worktree.path));
 
   // Some projects historically kept checkouts directly under $HOME. Surface
   // those old lanes for migration, but only directories that are Git checkouts.
   const legacyPrefixes = PROJECT_CONFIG.worktrees?.legacyHomePrefixes || [];
-  for (const entry of legacyPrefixes.length
+  const legacyCheckouts = (legacyPrefixes.length
     ? fs.readdirSync(os.homedir(), { withFileTypes: true })
-    : []) {
-    if (!entry.isDirectory()) continue;
-    if (!legacyPrefixes.some((prefix) => entry.name.startsWith(prefix))) continue;
-    const candidate = path.join(os.homedir(), entry.name);
-    if (fs.existsSync(path.join(candidate, ".git"))) candidates.add(candidate);
-  }
-
-  const worktrees = await Promise.all(
-    [...candidates].map(async (worktreePath) => ({
-      path: worktreePath,
-      branch: await gitBranch(worktreePath),
-      dirty: await gitDirty(worktreePath),
-    })),
+    : []
+  )
+    .filter((entry) => entry.isDirectory())
+    .filter((entry) => legacyPrefixes.some((prefix) => entry.name.startsWith(prefix)))
+    .map((entry) => path.join(os.homedir(), entry.name))
+    .filter((candidate) => !listedPaths.has(candidate))
+    .filter((candidate) => fs.existsSync(path.join(candidate, ".git")));
+  const legacyWorktrees = await Promise.all(
+    legacyCheckouts.map(async (checkout) => ({ path: checkout, branch: await gitBranch(checkout) })),
   );
-  return worktrees.sort((left, right) => left.path.localeCompare(right.path));
+
+  return [...worktrees, ...legacyWorktrees].sort((left, right) =>
+    left.path.localeCompare(right.path),
+  );
 }
 
 export async function getSimulators(processes: ProcessInfo[]): Promise<SimulatorInfo[]> {

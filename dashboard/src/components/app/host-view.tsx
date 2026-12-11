@@ -111,7 +111,6 @@ export function HostView() {
                       {shortPath(worktree.path)}
                     </span>
                   </span>
-                  {worktree.dirty ? <span className="rounded-sm bg-caution/14 px-1.5 py-0.5 text-[11px] font-medium text-caution">dirty</span> : null}
                   {lane ? (
                     <button
                       type="button"
