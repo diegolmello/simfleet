@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { ProjectRegistry, type BundleEnvValues } from "./project";
+import { ProjectRegistry, type BundleEnvValues, type Project } from "./project";
 import type { AppEnvironment, BuildMode, Framework, NativeShell, Variant } from "./project-config";
 
 export {
@@ -57,12 +57,7 @@ export const FLEET_CONFIG = {
   minFreeDiskGb: Number(process.env.SIM_FLEET_MIN_FREE_GB ?? 15),
   stateDirectory: process.env.SIM_FLEET_STATE_DIR
     ? path.resolve(process.env.SIM_FLEET_STATE_DIR)
-    : path.join(
-        os.homedir(),
-        "Library",
-        "Application Support",
-        PROJECT_CONFIG.stateDirectoryName || `${DEFAULT_PROJECT.name} Sim Fleet`,
-      ),
+    : path.join(os.homedir(), "Library", "Application Support", "simfleet"),
   /**
    * A server with its own state folder (a test instance beside the shared one) sees none of the
    * shared server's lanes or claims, so it leaves alone every device it did not boot itself.
@@ -71,6 +66,15 @@ export const FLEET_CONFIG = {
   simslimProfilePath: DEFAULT_PROJECT.simslimProfilePath,
   screenshotRefreshMs: 4000,
 } as const;
+
+export function legacyStateDirectory(project: Pick<Project, "config" | "name">): string {
+  return path.join(
+    os.homedir(),
+    "Library",
+    "Application Support",
+    project.config.stateDirectoryName || `${project.name} Sim Fleet`,
+  );
+}
 
 export function projectXcodeDeveloperDirectory(): string | null {
   return DEFAULT_PROJECT.xcodeDeveloperDirectory();

@@ -208,10 +208,12 @@ export function laneAgentDeviceStateDirectory(
 export function agentDeviceStateRoots(
   lanes: Pick<FleetSession, "id" | "agentDeviceStateDir">[],
   stateRoot: string,
+  migratedStateRoots: string[] = [],
 ): string[] {
   return [
     ...new Set([
       laneAgentDeviceStateRoot(stateRoot),
+      ...migratedStateRoots.map(laneAgentDeviceStateRoot),
       ...lanes.map((lane) => path.dirname(laneAgentDeviceStateDirectory(lane, stateRoot))),
     ]),
   ];

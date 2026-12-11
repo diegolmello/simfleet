@@ -237,7 +237,7 @@ worktrees to their main checkout (override with `SIM_FLEET_PROJECT_ROOT`).
   "nativeAuth": { "provider": "your-auth-provider", "allowedAppIdentifiers": ["com.example.app.dev", "com.example.app"] },
   "simslimProfile": ".simslim/profile.json",
   "autoSlim": true,
-  "stateDirectoryName": "My App Sim Fleet",                     // ~/Library/Application Support/<name>
+  "stateDirectoryName": "My App Sim Fleet",                     // old state folder, merged once at start
   "cacheDirectoryName": "My App Sim Fleet",                     // ~/Library/Caches/<name>/native
   "appProcessNames": ["MyApp"],
   "metro": {                                                    // {environment} {mode} {port} templates
@@ -292,7 +292,7 @@ staging/production never forces a native build. Android lanes are debug-only and
 | `SIM_FLEET_UI_PORT` | `8790` | Dashboard and API port (always bound to 127.0.0.1) |
 | `SIM_FLEET_URL` | `http://127.0.0.1:8790` | Where the CLI, tray, and dashboard dev server find the API |
 | `SIM_FLEET_PROJECT_ROOT` | nearest `.sim-fleet` | Project to serve |
-| `SIM_FLEET_STATE_DIR` | `~/Library/Application Support/<project> Sim Fleet` | Server state folder; a server with its own folder leaves alone devices it did not boot |
+| `SIM_FLEET_STATE_DIR` | `~/Library/Application Support/simfleet` | Server state folder; a server with its own folder leaves alone devices it did not boot |
 | `SIM_FLEET_TRAY` | `1` | `0` disables the menu-bar icon |
 | `SIM_FLEET_AUTO_SLIM` | `1` | `0` disables auto-slim |
 | `SIM_FLEET_ANDROID_RAM_MB` | `2048` | Guest RAM for emulator boots (unless `avdslimArgs` sets `--ram=`) |

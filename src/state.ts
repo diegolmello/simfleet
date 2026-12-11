@@ -69,26 +69,49 @@ export type UnhealthyDevice = {
 
 export type UnhealthyKind = "health-check" | "boot-timeout";
 
-type FleetState = {
-  version: 1;
+export type ProjectRecord = { root: string; name: string; registeredAt: string };
+
+export type StateMigration = { from: string; projectRoot: string; at: string; sessions: string[] };
+
+export type FleetState = {
+  version: 2;
   sessions: FleetSession[];
   attachments?: DeviceAttachment[];
   slimOptOuts?: SlimOptOut[];
   fleetBoots?: FleetBoot[];
   unhealthyDevices?: UnhealthyDevice[];
   endedLanes?: EndedLane[];
+  projects?: ProjectRecord[];
+  migrations?: StateMigration[];
 };
 
-const statePath = path.join(FLEET_CONFIG.stateDirectory, "state.json");
+export const STATE_FILE_NAME = "state.json";
+
+export function readStateFile(directory: string): FleetState | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(directory, STATE_FILE_NAME), "utf8")) as {
+      version?: number;
+      sessions?: unknown;
+    };
+    if ((parsed.version === 1 || parsed.version === 2) && Array.isArray(parsed.sessions)) {
+      return { ...(parsed as Omit<FleetState, "version">), version: 2 };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function writeStateFile(directory: string, state: FleetState): void {
+  fs.mkdirSync(directory, { recursive: true });
+  const statePath = path.join(directory, STATE_FILE_NAME);
+  const temporaryPath = `${statePath}.next`;
+  fs.writeFileSync(temporaryPath, `${JSON.stringify(state, null, 2)}\n`);
+  fs.renameSync(temporaryPath, statePath);
+}
 
 export function loadState(): FleetState {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(statePath, "utf8")) as FleetState;
-    if (parsed.version === 1 && Array.isArray(parsed.sessions)) return parsed;
-  } catch {
-    // A missing state file is the normal first-run case.
-  }
-  return { version: 1, sessions: [] };
+  return readStateFile(FLEET_CONFIG.stateDirectory) ?? { version: 2, sessions: [] };
 }
 
 export function sessionPlatform(session: Pick<FleetSession, "platform">): DevicePlatform {
@@ -178,10 +201,7 @@ export function endedLane(id: string): EndedLane | undefined {
 }
 
 export function saveState(state: FleetState): void {
-  fs.mkdirSync(FLEET_CONFIG.stateDirectory, { recursive: true });
-  const temporaryPath = `${statePath}.next`;
-  fs.writeFileSync(temporaryPath, `${JSON.stringify(state, null, 2)}\n`);
-  fs.renameSync(temporaryPath, statePath);
+  writeStateFile(FLEET_CONFIG.stateDirectory, state);
 }
 
 export function updateState(mutator: (state: FleetState) => void): FleetState {

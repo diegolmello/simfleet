@@ -49,7 +49,9 @@ simfleet runs against the nearest directory containing `.sim-fleet/project.json`
   Slim devices booted outside the fleet. See [Always slim](/docs/always-slim).
 </ParamField>
 <ParamField body="stateDirectoryName" type="string">
-  Folder under `~/Library/Application Support` for lanes and leases. Default: `<projectName> Sim Fleet`.
+  Folder under `~/Library/Application Support` that held this project's lanes and leases before state
+  moved to `~/Library/Application Support/simfleet`. The server merges it once at start. Default:
+  `<projectName> Sim Fleet`.
 </ParamField>
 <ParamField body="cacheDirectoryName" type="string">
   Folder under `~/Library/Caches` for native builds.

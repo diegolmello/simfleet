@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_PROJECT,
   FLEET_CONFIG,
+  legacyStateDirectory,
   projectRegistry,
   PROJECT_CONFIG,
   PROJECT_ROOT,
@@ -114,6 +115,7 @@ import {
 } from "./native";
 import { createFleetWorktree } from "./worktree";
 import { ProjectResolutionError, type Project } from "./project";
+import { migrateLegacyStateDirectory } from "./state-migration";
 import { type PlatformDevice, reapableDevices } from "./unattended";
 import { stopStaleAppductDaemons } from "./appduct";
 import { stopLaneAgentDeviceDaemon, stopStaleLaneAgentDeviceDaemons } from "./agent-device-daemons";
@@ -1292,11 +1294,13 @@ async function stopOrphanedAppductDaemons(): Promise<void> {
 }
 
 async function stopOrphanedLaneAgentDeviceDaemons(): Promise<void> {
-  const lanes = loadState().sessions;
+  const state = loadState();
+  const lanes = state.sessions;
   const activeLaneIds = new Set(lanes.map((lane) => lane.id));
+  const migratedFrom = (state.migrations || []).map((migration) => migration.from);
   const stopped = (
     await Promise.all(
-      agentDeviceStateRoots(lanes, FLEET_CONFIG.stateDirectory).map((root) =>
+      agentDeviceStateRoots(lanes, FLEET_CONFIG.stateDirectory, migratedFrom).map((root) =>
         stopStaleLaneAgentDeviceDaemons(root, activeLaneIds).catch((error) => {
           console.error("[sim-fleet] agent-device reaper failed", root, error);
           return [];
@@ -2375,6 +2379,18 @@ console.log(`${PROJECT_CONFIG.projectName} Sim Fleet: http://${server.hostname}:
 console.log(`Simulator transport: ${browserControl.url}`);
 console.log(`Repository: ${repoRoot}`);
 console.log(`State: ${FLEET_CONFIG.stateDirectory}`);
+
+if (FLEET_CONFIG.managesUnbootedDevices) {
+  const source = {
+    directory: legacyStateDirectory(DEFAULT_PROJECT),
+    projectRoot: DEFAULT_PROJECT.root,
+    projectName: DEFAULT_PROJECT.name,
+  };
+  const outcome = migrateLegacyStateDirectory(FLEET_CONFIG.stateDirectory, source);
+  if (outcome.status === "migrated") {
+    console.log(`Merged state from ${source.directory}: ${outcome.sessions.length} live lanes`);
+  }
+}
 
 /**
  * Auto-slim: every device is slim unless someone explicitly opted it out.

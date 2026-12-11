@@ -301,7 +301,7 @@ describe("agent-device state directory", () => {
     );
   });
 
-  test("lists the default root and every root a live lane records, once each", () => {
+  test("lists the default root, each migrated root and every root a live lane records, once each", () => {
     expect(
       agentDeviceStateRoots(
         [
@@ -310,7 +310,12 @@ describe("agent-device state directory", () => {
           { id: "other-old-lane", agentDeviceStateDir: "/state/legacy Sim Fleet/agent-device/other-old-lane" },
         ],
         "/state/simfleet",
+        ["/state/legacy Sim Fleet", "/state/older Sim Fleet"],
       ),
-    ).toEqual(["/state/simfleet/agent-device", "/state/legacy Sim Fleet/agent-device"]);
+    ).toEqual([
+      "/state/simfleet/agent-device",
+      "/state/legacy Sim Fleet/agent-device",
+      "/state/older Sim Fleet/agent-device",
+    ]);
   });
 });
