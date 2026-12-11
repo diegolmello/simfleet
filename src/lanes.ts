@@ -190,18 +190,18 @@ export function agentDeviceEnvironment(
   return { AGENT_DEVICE_STATE_DIR: stateDirectory, AGENT_DEVICE_PLATFORM: platform, ...device };
 }
 
+export function laneAgentDeviceStateRoot(stateRoot: string): string {
+  return path.join(stateRoot, "agent-device");
+}
+
 export function agentDeviceStateDirectory(stateRoot: string, laneId: string): string {
-  return path.join(stateRoot, "agent-device", laneId);
+  return path.join(laneAgentDeviceStateRoot(stateRoot), laneId);
 }
 
 export function createAgentDeviceStateDirectory(stateRoot: string, laneId: string): string {
   const directory = agentDeviceStateDirectory(stateRoot, laneId);
   fs.mkdirSync(directory, { recursive: true });
   return directory;
-}
-
-export function removeAgentDeviceStateDirectory(stateRoot: string, laneId: string): void {
-  fs.rmSync(agentDeviceStateDirectory(stateRoot, laneId), { recursive: true, force: true });
 }
 
 function runtimeVersion(text = ""): number[] {
