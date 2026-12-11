@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "projectName": "beta",
+  "framework": "react-native",
+  "nativeShells": {
+    "debug": { "appName": "Beta Dev", "bundleId": "com.example.beta.dev", "scheme": "beta-dev" },
+    "release": { "appName": "Beta", "bundleId": "com.example.beta", "scheme": "beta" }
+  },
+  "environments": {
+    "development": { "portRange": [8100, 8199] },
+    "staging": { "portRange": [8500, 8599] },
+    "preprod": { "portRange": [8600, 8699] },
+    "production": { "portRange": [8700, 8799] }
+  },
+  "simslimProfile": "profiles/beta.json"
+}
