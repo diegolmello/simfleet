@@ -14,6 +14,8 @@ import {
   iosLaneCandidates,
   pickLaneDevice,
   removeAgentDeviceStateDirectory,
+  laneAgentDeviceStateDirectory,
+  agentDeviceStateRoots,
   occupiesSlot,
   stockPoolMembers,
 } from "../src/lanes";
@@ -276,12 +278,39 @@ describe("agent-device environment", () => {
 describe("agent-device state directory", () => {
   test("is created per lane under the fleet state directory and removed with the lane", () => {
     const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet-lanes-"));
-    const directory = createAgentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1");
+    const directory = createAgentDeviceStateDirectory(
+      laneAgentDeviceStateDirectory({ id: "main-ABCDEF12-x1" }, stateRoot),
+    );
     expect(directory).toBe(agentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1"));
     expect(directory.startsWith(stateRoot)).toBe(true);
     fs.writeFileSync(path.join(directory, "session.json"), "{}");
-    removeAgentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1");
+    removeAgentDeviceStateDirectory(directory);
     expect(fs.existsSync(directory)).toBe(false);
     expect(fs.existsSync(stateRoot)).toBe(true);
+  });
+
+  test("stays where a lane recorded it, so a lane from an older state folder keeps its daemon", () => {
+    const stateRoot = "/state/simfleet";
+    const legacyDirectory = "/state/legacy Sim Fleet/agent-device/old-lane";
+
+    expect(
+      laneAgentDeviceStateDirectory({ id: "old-lane", agentDeviceStateDir: legacyDirectory }, stateRoot),
+    ).toBe(legacyDirectory);
+    expect(laneAgentDeviceStateDirectory({ id: "new-lane" }, stateRoot)).toBe(
+      "/state/simfleet/agent-device/new-lane",
+    );
+  });
+
+  test("lists the default root and every root a live lane records, once each", () => {
+    expect(
+      agentDeviceStateRoots(
+        [
+          { id: "new-lane" },
+          { id: "old-lane", agentDeviceStateDir: "/state/legacy Sim Fleet/agent-device/old-lane" },
+          { id: "other-old-lane", agentDeviceStateDir: "/state/legacy Sim Fleet/agent-device/other-old-lane" },
+        ],
+        "/state/simfleet",
+      ),
+    ).toEqual(["/state/simfleet/agent-device", "/state/legacy Sim Fleet/agent-device"]);
   });
 });

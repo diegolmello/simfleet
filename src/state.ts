@@ -28,6 +28,8 @@ export type FleetSession = {
   /** The lane runs on a stock (unslimmed) device. */
   stock?: boolean;
   tablet?: boolean;
+  projectRoot?: string;
+  agentDeviceStateDir?: string;
 };
 
 /**

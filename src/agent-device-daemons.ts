@@ -54,10 +54,10 @@ function terminate(daemons: LaneAgentDeviceDaemon[]): LaneAgentDeviceDaemon[] {
 }
 
 export async function stopLaneAgentDeviceDaemon(
-  laneStateRoot: string,
-  laneId: string,
+  laneStateDirectory: string,
 ): Promise<LaneAgentDeviceDaemon[]> {
-  const daemons = await laneAgentDeviceDaemons(laneStateRoot);
+  const daemons = await laneAgentDeviceDaemons(path.dirname(laneStateDirectory));
+  const laneId = path.basename(laneStateDirectory);
   return terminate(daemons.filter((daemon) => daemon.laneId === laneId));
 }
 

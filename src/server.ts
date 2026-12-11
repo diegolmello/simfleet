@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_PROJECT,
   FLEET_CONFIG,
+  projectRegistry,
   PROJECT_CONFIG,
   PROJECT_ROOT,
   VARIANTS,
@@ -80,10 +81,11 @@ import {
   LanePoolFullError,
   agentDeviceEnvironment,
   agentDeviceStateDirectory,
+  agentDeviceStateRoots,
+  laneAgentDeviceStateDirectory,
   createAgentDeviceStateDirectory,
   explicitLaneDevice,
   holdersOtherThan,
-  laneAgentDeviceStateRoot,
   laneKindFor,
   lanePoolCandidates,
   laneStopRefusal,
@@ -111,6 +113,7 @@ import {
   nativeIdentifierFor,
 } from "./native";
 import { createFleetWorktree } from "./worktree";
+import { ProjectResolutionError, type Project } from "./project";
 import { type PlatformDevice, reapableDevices } from "./unattended";
 import { stopStaleAppductDaemons } from "./appduct";
 import { stopLaneAgentDeviceDaemon, stopStaleLaneAgentDeviceDaemons } from "./agent-device-daemons";
@@ -743,6 +746,8 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
     environment: input.environment,
     mode: input.mode,
     bundleId: nativeIdentifierFor(DEFAULT_PROJECT, platform, input.mode),
+    projectRoot: DEFAULT_PROJECT.root,
+    agentDeviceStateDir: agentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, id),
     port,
     metroPid: null,
     logPath: logPathFor(id),
@@ -835,10 +840,11 @@ async function stopLane(
     if (session.owner) {
       releaseAttachment(session.simulatorUdid, session.owner.agent, session.owner.sessionId);
     }
-    await stopLaneAgentDeviceDaemon(laneAgentDeviceStateRoot(FLEET_CONFIG.stateDirectory), session.id).catch(
-      (error) => console.warn("[sim-fleet] lane agent-device daemon was not stopped", session.id, error),
+    const agentDeviceDirectory = laneAgentDeviceStateDirectory(session, FLEET_CONFIG.stateDirectory);
+    await stopLaneAgentDeviceDaemon(agentDeviceDirectory).catch((error) =>
+      console.warn("[sim-fleet] lane agent-device daemon was not stopped", session.id, error),
     );
-    removeAgentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
+    removeAgentDeviceStateDirectory(agentDeviceDirectory);
     invalidateStatus();
     return true;
   });
@@ -906,7 +912,8 @@ async function switchLane(
     if (session.mode !== "debug" || session.port === null) {
       throw new HttpError("Only debug lanes serve Metro; release lanes embed their JS bundle", 409);
     }
-    const worktree = (await getWorktrees(DEFAULT_PROJECT)).find(
+    const project = laneProject(session);
+    const worktree = (await getWorktrees(project)).find(
       (candidate) => candidate.path === worktreePath,
     );
     if (!worktree) throw new HttpError(`Unknown worktree path ${worktreePath}`, 400);
@@ -928,7 +935,7 @@ async function switchLane(
       metroPid: null,
     };
     fs.appendFileSync(session.logPath, `\n[simfleet] lane switch to ${worktree.path}\n`);
-    moved.metroPid = startMetro({ ...moved, port: session.port }, DEFAULT_PROJECT);
+    moved.metroPid = startMetro({ ...moved, port: session.port }, project);
     updateState((state) => {
       state.sessions = state.sessions.map((candidate) => (candidate.id === id ? moved : candidate));
     });
@@ -1161,7 +1168,7 @@ async function finishLane(
     await stopLane(session, "start-failed").catch(() => undefined);
     throw new Error(`Metro did not become ready on port ${session.port}; see ${session.logPath}`);
   }
-  createAgentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
+  createAgentDeviceStateDirectory(laneAgentDeviceStateDirectory(session, FLEET_CONFIG.stateDirectory));
   return {
     lane: session,
     ...(await laneConnection(session)),
@@ -1177,7 +1184,7 @@ async function finishLane(
 async function laneConnection(session: FleetSession) {
   const platform = sessionPlatform(session);
   const serial = platform === "android" ? await serialForAvd(session.simulatorUdid) : null;
-  const agentDeviceStateDir = agentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
+  const agentDeviceStateDir = laneAgentDeviceStateDirectory(session, FLEET_CONFIG.stateDirectory);
   return {
     laneId: session.id,
     platform,
@@ -1285,14 +1292,18 @@ async function stopOrphanedAppductDaemons(): Promise<void> {
 }
 
 async function stopOrphanedLaneAgentDeviceDaemons(): Promise<void> {
-  const activeLaneIds = new Set(loadState().sessions.map((lane) => lane.id));
-  const stopped = await stopStaleLaneAgentDeviceDaemons(
-    laneAgentDeviceStateRoot(FLEET_CONFIG.stateDirectory),
-    activeLaneIds,
-  ).catch((error) => {
-    console.error("[sim-fleet] agent-device reaper failed", error);
-    return [];
-  });
+  const lanes = loadState().sessions;
+  const activeLaneIds = new Set(lanes.map((lane) => lane.id));
+  const stopped = (
+    await Promise.all(
+      agentDeviceStateRoots(lanes, FLEET_CONFIG.stateDirectory).map((root) =>
+        stopStaleLaneAgentDeviceDaemons(root, activeLaneIds).catch((error) => {
+          console.error("[sim-fleet] agent-device reaper failed", root, error);
+          return [];
+        }),
+      ),
+    )
+  ).flat();
   for (const daemon of stopped) {
     console.info(
       `${new Date().toISOString()} [sim-fleet] lane-reaper`,
@@ -1366,6 +1377,17 @@ async function waitForMetro(session: FleetSession, timeoutMs = 15_000): Promise<
   return false;
 }
 
+function laneProject(session: FleetSession): Project {
+  try {
+    return projectRegistry.forLane(session);
+  } catch (error) {
+    if (error instanceof ProjectResolutionError) {
+      throw new HttpError(`Lane ${session.id} has no project: ${error.message}`, 409);
+    }
+    throw error;
+  }
+}
+
 async function launchLane(id: string): Promise<Record<string, unknown>> {
   const session = loadState().sessions.find((candidate) => candidate.id === id);
   if (!session) throw missingLane(id);
@@ -1374,7 +1396,7 @@ async function launchLane(id: string): Promise<Record<string, unknown>> {
   }
   if (session.mode === "release") {
     const release = await createRebundledRelease(
-      DEFAULT_PROJECT,
+      laneProject(session),
       session.worktreePath,
       session.simulatorUdid,
       session.environment,
@@ -1383,7 +1405,7 @@ async function launchLane(id: string): Promise<Record<string, unknown>> {
   }
   fs.appendFileSync(session.logPath, launchMarker(new Date()));
   if (sessionPlatform(session) === "android") {
-    const android = await configureAndLaunchAndroid(session, DEFAULT_PROJECT);
+    const android = await configureAndLaunchAndroid(session, laneProject(session));
     return { launched: id, delivery: "metro", platform: "android", ...android };
   }
   await configureAndLaunch(session);
@@ -1438,7 +1460,7 @@ function laneDeepLink(session: FleetSession, input: Record<string, unknown>): st
   }
   const requested = input.url.trim();
   if (/^[a-z][a-z0-9+.-]*:/i.test(requested)) return requested;
-  const scheme = getVariant(session.environment, session.mode).scheme;
+  const scheme = laneProject(session).getVariant(session.environment, session.mode).scheme;
   return `${scheme}://${requested.replace(/^\/+/, "")}`;
 }
 

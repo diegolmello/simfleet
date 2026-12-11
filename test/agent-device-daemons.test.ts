@@ -63,7 +63,7 @@ describe("lane agent-device daemons", () => {
     const endedLane = await startDaemon("lane-ended");
     const otherLane = await startDaemon("lane-other");
     try {
-      const stopped = await stopLaneAgentDeviceDaemon(stateRoot, "lane-ended");
+      const stopped = await stopLaneAgentDeviceDaemon(path.join(stateRoot, "lane-ended"));
       expect(stopped).toEqual([{ pid: endedLane.pid, laneId: "lane-ended" }]);
       await endedLane.exited;
       expect(isProcessRunning(otherLane.pid)).toBe(true);
