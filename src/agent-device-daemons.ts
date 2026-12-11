@@ -1,5 +1,5 @@
 import path from "node:path";
-import { run } from "./system";
+import { isProcessRunning, run } from "./system";
 
 export type LaneAgentDeviceDaemon = { pid: number; laneId: string };
 
@@ -53,12 +53,21 @@ function terminate(daemons: LaneAgentDeviceDaemon[]): LaneAgentDeviceDaemon[] {
   return daemons;
 }
 
+async function waitForExit(daemons: LaneAgentDeviceDaemon[], timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (daemons.some(({ pid }) => isProcessRunning(pid)) && Date.now() < deadline) {
+    await Bun.sleep(50);
+  }
+}
+
 export async function stopLaneAgentDeviceDaemon(
   laneStateRoot: string,
   laneId: string,
 ): Promise<LaneAgentDeviceDaemon[]> {
   const daemons = await laneAgentDeviceDaemons(laneStateRoot);
-  return terminate(daemons.filter((daemon) => daemon.laneId === laneId));
+  const stopped = terminate(daemons.filter((daemon) => daemon.laneId === laneId));
+  await waitForExit(stopped, 5_000);
+  return stopped;
 }
 
 export async function stopStaleLaneAgentDeviceDaemons(

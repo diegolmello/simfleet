@@ -45,11 +45,24 @@ describe("lane agent-device daemons", () => {
     expect(staleLaneAgentDeviceDaemons(daemons, new Set(["live"])).map(({ pid }) => pid)).toEqual([2]);
   });
 
-  test("stopping a lane terminates only that lane's daemon", async () => {
+  test("stopping a lane ends only that lane's daemon, after the daemon writes its shutdown record", async () => {
     const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet daemons-"));
     const daemonScript = path.join(fixtureRoot, "agent-device", "dist", "src", "internal", "daemon.js");
     fs.mkdirSync(path.dirname(daemonScript), { recursive: true });
-    fs.writeFileSync(daemonScript, 'console.log("ready");\nsetInterval(() => {}, 1000);\n');
+    fs.writeFileSync(
+      daemonScript,
+      [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        'process.on("SIGTERM", () => setTimeout(() => {',
+        '  fs.mkdirSync(process.env.AGENT_DEVICE_STATE_DIR, { recursive: true });',
+        '  fs.writeFileSync(path.join(process.env.AGENT_DEVICE_STATE_DIR, "shutdown.log"), "done");',
+        "  process.exit(0);",
+        "}, 300));",
+        'console.log("ready");',
+        "setInterval(() => {}, 1000);",
+      ].join("\n"),
+    );
     const stateRoot = path.join(fixtureRoot, "state root", "agent-device");
     const startDaemon = async (laneId: string) => {
       const daemon = Bun.spawn([process.execPath, daemonScript], {
@@ -65,6 +78,7 @@ describe("lane agent-device daemons", () => {
     try {
       const stopped = await stopLaneAgentDeviceDaemon(stateRoot, "lane-ended");
       expect(stopped).toEqual([{ pid: endedLane.pid, laneId: "lane-ended" }]);
+      expect(fs.existsSync(path.join(stateRoot, "lane-ended", "shutdown.log"))).toBe(true);
       await endedLane.exited;
       expect(isProcessRunning(otherLane.pid)).toBe(true);
     } finally {
