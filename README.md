@@ -158,8 +158,60 @@ Run `simfleet help` for everything. The most used commands:
 | `simfleet worktree create <name> <branch>` | Create a worktree prepared for the fleet |
 | `simfleet init` · `skill install` | Project config and agent skill setup |
 
-Every command is a thin client over the local HTTP API; `GET /api/v1/capabilities` describes it, and
+The CLI uses the local HTTP API. `GET /api/v1/capabilities` describes it, and
 [`skills/simfleet/references/api.md`](skills/simfleet/references/api.md) documents it in full.
+
+### Drive a leased device
+
+From the worktree root, after opening the app on your lane, run one command at a time.
+Replace `ios` with `android` as needed. Use a ref from the latest snapshot or a pair of
+nonnegative integer coordinates. Only presses accept the optional `--settle` flag.
+
+```sh
+simfleet lane device ios snapshot -i
+simfleet lane device ios press @e22 --settle
+simfleet lane device ios press 120 360
+simfleet lane device ios scroll down
+simfleet lane device ios wait stable
+simfleet lane device ios back
+simfleet lane device ios screenshot .scratch/evidence.png
+```
+
+The command requires exactly one active lane owned by the calling session, including its
+subagent name. It never acquires a device. It uses the lane's default agent-device session,
+ignores user and project agent-device configuration, and rejects extra flags. Screenshots
+require a new PNG under `.scratch`. The command creates `.scratch` if needed. Create any
+nested folders first. Symlinks are rejected.
+
+This path uses the fleet at `127.0.0.1:8790`, the standard macOS Application Support state
+layout, and Node and agent-device installed in `/opt/homebrew/bin`. For other setups,
+named sessions or operations, use the usual lane environment, for example
+`eval "$(simfleet lane env --platform ios)" && agent-device open "$SIMFLEET_APP_ID"`.
+
+#### Optional Codex rule
+
+A [Codex prefix rule](https://developers.openai.com/codex/rules/) can allow these commands
+outside the sandbox. Use it only on a trusted single-user host with a trusted local fleet.
+First deploy a reviewed, pinned simfleet release outside all writable worktrees. Use a
+protected launcher with a fixed Bun executable, disabled workspace dotenv and preload
+configuration, and trusted session identity. Verify the launcher, its dependencies, the
+agent-device daemon and the SDK are outside the agent's writable paths. If you cannot
+ensure this, keep per-command approval.
+
+```python
+prefix_rule(
+    pattern = ["/opt/simfleet/bin/simfleet", "lane", "device"],
+    decision = "allow",
+)
+```
+
+Replace the example path with the trusted launcher's absolute path. Invoke that exact path
+directly, without shell or environment prefixes. Never allowlist a checkout, a link into one,
+a bare command name, a shell, Bun or agent-device. The rule covers **every suffix**.
+Review the validator again before upgrading. A press can change device settings or confirm
+a dialog, and captures may contain sensitive content. Ownership depends on caller identity
+and the local server. It cannot protect against a malicious local process or a concurrent
+lane release. Keep the lease until the command exits.
 
 ## Agent skill
 

@@ -95,8 +95,17 @@ One command gives this session a device and a Metro port nobody else holds:
 
 ```bash
 eval "$(simfleet lane up ios --export)"   # or: android  [environment] [--device <udid|avd>] [--stock] [--tablet] [--wait <seconds>]
-eval "$(simfleet lane env --platform ios)" && agent-device ...   # every later command: shell vars do not persist between tool calls
+simfleet lane device ios snapshot -i
+simfleet lane device ios press @e22 --settle
+eval "$(simfleet lane env --platform ios)" && agent-device ...   # other operations
 ```
+
+For the default local fleet and Homebrew Node and agent-device in `/opt/homebrew/bin`, run
+`simfleet lane device ios|android` directly from the worktree root on your own active lane.
+It accepts only `snapshot -i`, `press @e22` or `press x y` with optional `--settle`, `scroll down`,
+`wait stable`, `back` and `screenshot .scratch/evidence.png` (new file, no symlinks). Use current
+refs. Keep the same subagent identity. If a trusted absolute launcher is configured, use its
+exact path. For other commands refresh the lane environment on every call.
 
 When `lane up` or `lane env` fails, it prints `false` on stdout, so the `eval` returns 1 and an `&&`
 chain stops; no `test -n "$SIMFLEET_LANE_ID"` guard is needed.
