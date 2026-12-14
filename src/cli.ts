@@ -125,6 +125,10 @@ function usage(): never {
                                       on failure it prints false, so the eval fails too
   simfleet lane env [--worktree <path>] [--platform ios|android]
                                       print the export line of the lane already up for this worktree
+  simfleet lane device ios|android <operation>
+                                      snapshot -i | press @eN [--settle] | press x y [--settle] |
+                                      scroll down | wait stable | back | screenshot .scratch/name.png
+                                      use this session's running lane from the worktree root
   simfleet lane switch <laneId> <worktreePath>
                                       keep the lane's device, claim and port; serve another worktree's Metro
                                       on it (then native ensure + lane launch, as printed)
@@ -630,6 +634,11 @@ async function main(): Promise<unknown> {
 
 export async function runCli(): Promise<void> {
   try {
+    if (args[0] === "lane" && args[1] === "device") {
+      const { runLaneDevice } = await import("./lane-device");
+      process.exitCode = await runLaneDevice(args.slice(2), callerIdentity());
+      return;
+    }
     const result = await main();
     console.log(typeof result === "string" ? result : JSON.stringify(result, null, 2));
   } catch (error) {
