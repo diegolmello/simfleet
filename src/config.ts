@@ -220,14 +220,14 @@ export function projectLanesReader(
       keepPreviousPools(`reading ${projectConfigPath} failed: ${error}`);
       return lastValidLanes;
     }
-    if (lanes) {
-      lastValidLanes = lanes;
-      warnedSinceLastValidRead = false;
-    } else if (lastValidLanes) {
+    if (!lanes && lastValidLanes) {
       keepPreviousPools(
         `${projectConfigPath} declares no lanes. "lanes": {} drops every fixed pool; slim lanes then use any device outside a pool`,
       );
+      return lastValidLanes;
     }
+    lastValidLanes = lanes;
+    warnedSinceLastValidRead = false;
     return lastValidLanes;
   };
 }

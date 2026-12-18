@@ -68,7 +68,7 @@ describe("project lane pools", () => {
     expect(readLanes()).toEqual(stockPool);
   });
 
-  test("empty lanes empty every pool", () => {
+  test("empty lanes drop every fixed pool", () => {
     const projectRoot = projectWithLanes(stockPool);
     const readLanes = projectLanesReader(projectRoot, undefined);
     readLanes();
@@ -94,6 +94,21 @@ describe("project lane pools", () => {
 
     expect(readLanes()).toBeUndefined();
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  test("a project without lanes warns again for a new problem after a valid read", () => {
+    const projectRoot = projectWithLanes(stockPool);
+    writeProjectFile(projectRoot, JSON.stringify({ schemaVersion: 1 }));
+    const readLanes = projectLanesReader(projectRoot, undefined);
+
+    writeProjectFile(projectRoot, "{");
+    readLanes();
+    writeProjectFile(projectRoot, JSON.stringify({ schemaVersion: 1 }));
+    readLanes();
+    writeLanes(projectRoot, { iosStockSimulators: "iPhone" });
+    readLanes();
+
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 
   test("startup refuses a pool that is not a list of device names", () => {
