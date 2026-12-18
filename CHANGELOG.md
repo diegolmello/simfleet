@@ -72,7 +72,8 @@ All notable changes to this project are documented here. The format follows
   whenever the problem changes. `"lanes": {}` drops every fixed pool: slim lanes then use any device
   outside a pool, and stock and tablet lanes fail until a pool is set. At startup a bad pool stops
   the server and every `simfleet` command with an error naming it. Keys under `lanes` other than the
-  six pools, such as `_comment`, are ignored.
+  six pools are ignored; one starting with `_`, such as `_comment`, is a comment, and any other
+  logs a warning naming it, so a misspelled pool shows up in the server log.
 - A worktree's first native build no longer forces a second one. A build can add files inside
   dependencies, such as the xcframeworks `react-native-audio-api`'s pod prepare script downloads, which
   changes the worktree's fingerprint. After a build, `native ensure` hashes the native inputs again; if

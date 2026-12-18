@@ -78,13 +78,41 @@ describe("project lane pools", () => {
     expect(readLanes()).toEqual({});
   });
 
-  test("keys under lanes that name no pool are ignored", () => {
+  test("keys under lanes that start with _ are comments, ignored without a warning", () => {
     const projectRoot = projectWithLanes(stockPool);
     const readLanes = projectLanesReader(projectRoot, undefined);
 
     writeLanes(projectRoot, { ...stockPool, _comment: "stock pools are for push tests" });
 
     expect(readLanes()).toEqual(stockPool);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test("a misspelled pool key is ignored with one warning naming it", () => {
+    const projectRoot = projectWithLanes(stockPool);
+    const readLanes = projectLanesReader(projectRoot, undefined);
+
+    writeLanes(projectRoot, { ...stockPool, iosSimulator: ["iPhone 17 (simfleet 1)"] });
+    readLanes();
+
+    expect(readLanes()).toEqual(stockPool);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain("iosSimulator");
+  });
+
+  test("a misspelled pool key warns again after it was fixed and comes back", () => {
+    const projectRoot = projectWithLanes(stockPool);
+    const readLanes = projectLanesReader(projectRoot, undefined);
+    const misspelled = { ...stockPool, androidAvd: ["Pixel_API_36_Play"] };
+
+    writeLanes(projectRoot, misspelled);
+    readLanes();
+    writeLanes(projectRoot, stockPool);
+    readLanes();
+    writeLanes(projectRoot, misspelled);
+    readLanes();
+
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 
   test("a project that never declared lanes reads as no pools, without a warning", () => {
