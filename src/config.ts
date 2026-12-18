@@ -1,6 +1,8 @@
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
+import type { LaneKind } from "./lanes";
+import type { DevicePlatform } from "./state";
 
 const { mainCheckoutFor } = require("./git-checkout.cjs") as {
   mainCheckoutFor: (directory: string) => string | null;
@@ -136,14 +138,12 @@ function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
 
-const LANE_POOL_NAMES: readonly (keyof LanesConfig)[] = [
-  "iosSimulators",
-  "iosStockSimulators",
-  "iosTabletSimulators",
-  "androidAvds",
-  "androidStockAvds",
-  "androidTabletAvds",
-];
+export const LANE_POOL_KEYS: Record<DevicePlatform, Record<LaneKind, keyof LanesConfig>> = {
+  ios: { slim: "iosSimulators", stock: "iosStockSimulators", tablet: "iosTabletSimulators" },
+  android: { slim: "androidAvds", stock: "androidStockAvds", tablet: "androidTabletAvds" },
+};
+
+const LANE_POOL_NAMES = Object.values(LANE_POOL_KEYS).flatMap((pools) => Object.values(pools));
 
 function parseLanes(lanes: unknown, projectConfigPath: string): LanesConfig | undefined {
   if (lanes === undefined || lanes === null) return undefined;
@@ -207,20 +207,26 @@ export function projectLanesReader(
 ): () => LanesConfig | undefined {
   const projectConfigPath = path.join(projectRoot, PROJECT_CONFIG_RELATIVE_PATH);
   let lastValidLanes = initialLanes;
-  let lastReadFailed = false;
+  let warnedSinceLastValidRead = false;
+  const keepPreviousPools = (problem: string) => {
+    if (!warnedSinceLastValidRead) console.warn(`[sim-fleet] keeping the previous lane pools; ${problem}`);
+    warnedSinceLastValidRead = true;
+  };
   return () => {
+    let lanes: LanesConfig | undefined;
     try {
-      const lanes = readProjectConfigFile(projectConfigPath).lanes;
-      if (!lanes) throw new Error("it declares no lanes; write \"lanes\": {} to empty every pool");
-      lastValidLanes = lanes;
-      lastReadFailed = false;
+      lanes = readProjectConfigFile(projectConfigPath).lanes;
     } catch (error) {
-      if (!lastReadFailed) {
-        console.warn(
-          `[sim-fleet] keeping the previous lane pools; reading ${projectConfigPath} failed: ${error}`,
-        );
-      }
-      lastReadFailed = true;
+      keepPreviousPools(`reading ${projectConfigPath} failed: ${error}`);
+      return lastValidLanes;
+    }
+    if (lanes) {
+      lastValidLanes = lanes;
+      warnedSinceLastValidRead = false;
+    } else if (lastValidLanes) {
+      keepPreviousPools(
+        `${projectConfigPath} declares no lanes. "lanes": {} drops every fixed pool; slim lanes then use any device outside a pool`,
+      );
     }
     return lastValidLanes;
   };

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { projectLanesReader, type LanesConfig } from "../src/config";
-import { stockLaneDeviceIds } from "../src/lanes";
+import { loadProjectConfig, projectLanesReader, type LanesConfig } from "../src/config";
+import { stockKeepReason, stockLaneDeviceIds } from "../src/lanes";
 import type { FleetSession } from "../src/state";
 
 const projectRoots: string[] = [];
@@ -87,6 +87,25 @@ describe("project lane pools", () => {
     expect(readLanes()).toEqual(stockPool);
   });
 
+  test("a project that never declared lanes reads as no pools, without a warning", () => {
+    const projectRoot = projectWithLanes(stockPool);
+    writeProjectFile(projectRoot, JSON.stringify({ schemaVersion: 1 }));
+    const readLanes = projectLanesReader(projectRoot, undefined);
+
+    expect(readLanes()).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test("startup refuses a pool that is not a list of device names", () => {
+    const projectRoot = projectWithLanes(stockPool);
+    writeProjectFile(
+      projectRoot,
+      JSON.stringify({ schemaVersion: 1, nativeShells: {}, lanes: { androidAvds: "Pixel_API_36_Play" } }),
+    );
+
+    expect(() => loadProjectConfig(projectRoot)).toThrow("lanes.androidAvds");
+  });
+
   test("a missing project.json keeps the last valid pools", () => {
     const projectRoot = projectWithLanes(stockPool);
     const readLanes = projectLanesReader(projectRoot, undefined);
@@ -127,5 +146,22 @@ describe("devices held by stock lanes", () => {
     ]);
 
     expect([...held].sort()).toEqual(["Pixel_Tablet_API_36_Stock", "STOCK-UDID"]);
+  });
+});
+
+describe("why auto-slim keeps a device stock", () => {
+  const keepers = {
+    stockPoolNames: new Set(["iPhone 17 (simfleet stock 1)"]),
+    stockLaneDeviceIds: new Set(["HELD-UDID"]),
+    optedOutDeviceIds: new Set(["OPTED-OUT-UDID"]),
+  };
+
+  test.each([
+    [{ id: "POOL-UDID", name: "iPhone 17 (simfleet stock 1)" }, "in a stock lane pool"],
+    [{ id: "HELD-UDID", name: "iPhone 17" }, "held by a stock lane"],
+    [{ id: "OPTED-OUT-UDID", name: "iPhone 17" }, "restored or booted stock on request, until slimmed again"],
+    [{ id: "OTHER-UDID", name: "iPhone 17" }, null],
+  ])("%o is kept stock because: %s", (device, reason) => {
+    expect(stockKeepReason(device, keepers)).toBe(reason);
   });
 });

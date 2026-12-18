@@ -89,11 +89,13 @@ import {
   laneStopRefusal,
   occupiesSlot,
   pickLaneDevice,
+  stockKeepReason,
   stockLaneDeviceIds,
   stockPoolMembers,
   type LaneDeviceCandidate,
   type LaneKind,
   type LaneSlot,
+  type StockKeepers,
 } from "./lanes";
 import { acquireHealthyLane, UnhealthyLaneDeviceError } from "./lane-acquire";
 import { bundleStatus, launchMarker } from "./bundle";
@@ -2444,9 +2446,11 @@ async function autoSlimTick(): Promise<void> {
       getEmulators(processes).catch(() => []),
       getAndroidToolchain(),
     ]);
-    const optedOut = new Set(slimOptOuts().map((entry) => entry.deviceId));
-    const stockPool = stockPoolMembers(projectLanes());
-    const heldByStockLane = stockLaneDeviceIds(loadState().sessions);
+    const stockKeepers: StockKeepers = {
+      stockPoolNames: stockPoolMembers(projectLanes()),
+      stockLaneDeviceIds: stockLaneDeviceIds(loadState().sessions),
+      optedOutDeviceIds: new Set(slimOptOuts().map((entry) => entry.deviceId)),
+    };
     const report: AutoSlimEntry[] = [];
 
     for (const simulator of simulators) {
@@ -2454,12 +2458,9 @@ async function autoSlimTick(): Promise<void> {
       const slim = simSlim.devices.find((device) => device.udid === simulator.udid);
       if (!simSlim.installed || simSlim.stale || !slim || (slim.managedDisabled || 0) > 0) continue;
       const entry = { deviceId: simulator.udid, platform: "ios" as const };
-      if (stockPool.has(simulator.name)) {
-        report.push({ ...entry, status: "opted-out", reason: "in a stock lane pool" });
-      } else if (heldByStockLane.has(simulator.udid)) {
-        report.push({ ...entry, status: "opted-out", reason: "held by a stock lane" });
-      } else if (optedOut.has(simulator.udid)) {
-        report.push({ ...entry, status: "opted-out", reason: "restored or booted stock on request" });
+      const keptStockReason = stockKeepReason({ id: simulator.udid, name: simulator.name }, stockKeepers);
+      if (keptStockReason) {
+        report.push({ ...entry, status: "opted-out", reason: keptStockReason });
       } else if (simulator.uptimeSeconds !== null && simulator.uptimeSeconds <= IOS_FRESH_BOOT_SECONDS) {
         const status = autoSlimLaunch(simulator.udid, "ios", () =>
           runSimulatorAction("slim", simulator.udid)
@@ -2478,12 +2479,9 @@ async function autoSlimTick(): Promise<void> {
       if (emulator.state !== "Booted" || !emulator.avdSlim || emulator.avdSlim.slimmed) continue;
       if (emulatorOperations.has(emulator.avd)) continue;
       const entry = { deviceId: emulator.avd, platform: "android" as const };
-      if (stockPool.has(emulator.avd)) {
-        report.push({ ...entry, status: "opted-out", reason: "in a stock lane pool" });
-      } else if (heldByStockLane.has(emulator.avd)) {
-        report.push({ ...entry, status: "opted-out", reason: "held by a stock lane" });
-      } else if (optedOut.has(emulator.avd)) {
-        report.push({ ...entry, status: "opted-out", reason: "restored or booted stock on request" });
+      const keptStockReason = stockKeepReason({ id: emulator.avd, name: emulator.avd }, stockKeepers);
+      if (keptStockReason) {
+        report.push({ ...entry, status: "opted-out", reason: keptStockReason });
       } else if (!toolchain.avdslim.installed) {
         report.push({ ...entry, status: "unavailable", reason: "avdslim is not installed" });
       } else {

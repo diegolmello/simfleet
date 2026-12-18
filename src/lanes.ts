@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { controls, sameAgent, type AgentIdentity } from "./identity";
-import type { LanesConfig } from "./config";
+import { LANE_POOL_KEYS, type LanesConfig } from "./config";
 import {
   sessionPlatform,
   type DevicePlatform,
@@ -13,11 +13,6 @@ export type LaneDeviceCandidate = { id: string; name: string; state: string; run
 export type LaneKind = "slim" | "stock" | "tablet";
 
 export const LANE_KINDS: readonly LaneKind[] = ["slim", "stock", "tablet"];
-
-export const LANE_POOL_KEYS: Record<DevicePlatform, Record<LaneKind, keyof LanesConfig>> = {
-  ios: { slim: "iosSimulators", stock: "iosStockSimulators", tablet: "iosTabletSimulators" },
-  android: { slim: "androidAvds", stock: "androidStockAvds", tablet: "androidTabletAvds" },
-};
 
 export class LanePoolFullError extends Error {
   constructor(
@@ -51,6 +46,19 @@ export function poolKindOf(
 
 export function stockLaneDeviceIds(sessions: FleetSession[]): Set<string> {
   return new Set(sessions.filter((session) => session.stock).map((session) => session.simulatorUdid));
+}
+
+export type StockKeepers = {
+  stockPoolNames: Set<string>;
+  stockLaneDeviceIds: Set<string>;
+  optedOutDeviceIds: Set<string>;
+};
+
+export function stockKeepReason(device: { id: string; name: string }, keepers: StockKeepers): string | null {
+  if (keepers.stockPoolNames.has(device.name)) return "in a stock lane pool";
+  if (keepers.stockLaneDeviceIds.has(device.id)) return "held by a stock lane";
+  if (keepers.optedOutDeviceIds.has(device.id)) return "restored or booted stock on request, until slimmed again";
+  return null;
 }
 
 export function stockPoolMembers(lanes: LanesConfig | undefined): Set<string> {
