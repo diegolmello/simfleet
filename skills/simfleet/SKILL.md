@@ -190,7 +190,7 @@ the Metro bundling error, "Metro exited", or a timeout.
   simulator with `simfleet lane up ios`, then run
   `simfleet native ensure <worktreePath> <udid> debug` with the lane's worktree, simulator UDID and mode.
   This always rebuilds with `bun run build:ios` using the lane's environment and installs the app.
-  Rerun it after JavaScript or native changes to refresh the embedded bundle. `simfleet lane launch --wait`
+  Rerun it after source changes or a SimFleet server restart. `simfleet lane launch --wait`
   waits only for `simctl launch` to succeed. One has no Metro or JavaScript bundle wait, and this
   flow supports iOS only.
 - Android (`framework: "react-native"` only): `:app:assemble<Mode>` for the host ABI; a differently

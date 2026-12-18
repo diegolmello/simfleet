@@ -866,6 +866,11 @@ async function stopLane(
   session: FleetSession,
   reason: LaneEndReason,
 ): Promise<{ deviceShutdown: boolean }> {
+  const release = () => releaseLane(session, reason);
+  return FRAMEWORK === "one" ? oneInstallations.stop(session, release) : release();
+}
+
+async function releaseLane(session: FleetSession, reason: LaneEndReason): Promise<{ deviceShutdown: boolean }> {
   const platform = sessionPlatform(session);
   const stopped = await serializeSessionMutation(async () => {
     if (!loadState().sessions.some((candidate) => candidate.id === session.id)) return false;
@@ -1148,6 +1153,7 @@ function reserveLane(
       stock: input.kind !== "slim",
       tablet: input.kind === "tablet",
     });
+    if (FRAMEWORK === "one") oneInstallations.beginPreparation(session);
     return { session, needsBoot, reused: false };
   });
 }
@@ -1185,7 +1191,10 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
             stock: Boolean(session.stock),
           })
         : runSimulatorAction(session.stock ? "boot-stock" : "boot", session.simulatorUdid),
-    release: (session) => stopLane(session, "start-failed"),
+    release: (session) => {
+      oneInstallations.finishPreparation(session);
+      return stopLane(session, "start-failed");
+    },
     checkHealth: (session) =>
       checkLaneDeviceHealth(session).catch((error) => failedHealthCheck(session, error)),
     recordHealth: (deviceId, causes) => {
@@ -1201,6 +1210,7 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
     if (error instanceof UnhealthyLaneDeviceError) throw new HttpError(error.message, 409);
     throw error;
   });
+  oneInstallations.finishPreparation(acquired.reserved.session);
   return finishLane(input, acquired.reserved, acquired.health, acquired.skippedUnhealthy);
 }
 
@@ -2343,6 +2353,7 @@ const server = Bun.serve<ControlSocketData>({
       if (request.method === "GET" && logMatch) {
         const session = loadState().sessions.find((candidate) => candidate.id === logMatch[1]);
         if (!session) return missingLaneResponse(logMatch[1]);
+        if (session.port === null) return errorResponse("This lane has no Metro log", 409);
         const logText = fs.existsSync(session.logPath)
           ? fs.readFileSync(session.logPath, "utf8")
           : "";

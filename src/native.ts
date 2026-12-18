@@ -516,10 +516,18 @@ async function buildNativeShell(
 
 function latestAppChange(artifactPath: string): bigint | null {
   if (!fs.existsSync(artifactPath)) return null;
-  let latest = fs.statSync(artifactPath, { bigint: true }).ctimeNs;
-  for (const entry of fs.readdirSync(artifactPath)) {
-    const { ctimeNs } = fs.lstatSync(path.join(artifactPath, entry), { bigint: true });
+  let latest = 0n;
+  const pendingPaths = [artifactPath];
+  while (pendingPaths.length > 0) {
+    const entryPath = pendingPaths.pop()!;
+    const entry = fs.lstatSync(entryPath, { bigint: true });
+    const { ctimeNs } = entry;
     if (ctimeNs > latest) latest = ctimeNs;
+    if (entry.isDirectory()) {
+      for (const child of fs.readdirSync(entryPath)) {
+        pendingPaths.push(path.join(entryPath, child));
+      }
+    }
   }
   return latest;
 }

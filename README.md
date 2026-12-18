@@ -152,7 +152,7 @@ Run `simfleet help` for everything. The most used commands:
 | `simfleet lane down <lane-id>` | Return the lane's Metro, port, claim, state dir, and the device it booted |
 | `simfleet lane launch [lane-id] [--wait] [--timeout <s>]` | Launch the app. `--wait` waits for the Metro bundle on Metro-backed lanes and for simulator launch on One |
 | `simfleet lane wait [lane-id] [--timeout <s>]` | For Metro-backed lanes, wait for the app to load its JS bundle since the latest launch |
-| `simfleet lane open-url\|log\|stop [lane-id]` | Operate a lane; without a lane id, the current worktree's (`--platform ios\|android` when it holds both) |
+| `simfleet lane open-url\|log\|stop [lane-id]` | Only Metro lanes support `log`. Commands default to the current worktree's lane (`--platform ios\|android` when it holds both) |
 | `simfleet native plan\|ensure …` | Inspect the build plan or build and install the app |
 | `simfleet claim <device> [note]` · `release <device>` | Hold a device for this agent session |
 | `simfleet worktree create <name> <branch>` | Create a worktree prepared for the fleet |
@@ -328,7 +328,7 @@ One builds a simulator app with embedded code. In the project config above, set
 Start an iOS lane with `simfleet lane up ios`, then run
 `simfleet native ensure <worktreePath> <udid> debug` with the lane's worktree, simulator UDID and mode.
 One always rebuilds with `bun run build:ios` using the lane's environment and installs the app.
-Rerun it after JavaScript or native changes to refresh the embedded bundle. Run
+Rerun it after source changes or a SimFleet server restart. The server tracks the installed build in memory. Run
 `simfleet lane launch --wait` to wait for `simctl launch` to succeed. This is an iOS-only flow
 and does not start Metro or wait for a JavaScript bundle.
 

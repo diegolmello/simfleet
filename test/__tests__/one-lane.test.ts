@@ -48,3 +48,63 @@ test("One refuses a different worktree, mode, owner or replacement lane before i
   })).rejects.toThrow("ended");
   expect(installations.ready(current)).toBe(false);
 });
+
+test("a reservation cannot install until device preparation finishes", async () => {
+  const installations = new OneInstallations(() => [lane]);
+  installations.beginPreparation(lane);
+  let builds = 0;
+  const build = async () => ++builds;
+  await expect(installations.ensure(target, owner, build)).rejects.toThrow("preparing");
+  expect(builds).toBe(0);
+  installations.finishPreparation(lane);
+  await expect(installations.ensure(target, owner, build)).resolves.toBe(1);
+});
+
+test("teardown keeps the device reserved until an in-flight installation settles", async () => {
+  const installations = new OneInstallations(() => [lane]);
+  const install = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const installing = installations.ensure(target, owner, async ({ beforeInstall }) => {
+    beforeInstall();
+    await install.promise;
+    events.push("installed");
+  });
+  const stopping = installations.stop(lane, async () => {
+    events.push("released");
+  });
+  await Promise.resolve();
+  expect(events).toEqual([]);
+  install.resolve();
+  await Promise.all([installing, stopping]);
+  expect(events).toEqual(["installed", "released"]);
+  expect(installations.ready(lane)).toBe(false);
+});
+
+test("stopping a lane during a build prevents a late install", async () => {
+  const installations = new OneInstallations(() => [lane]);
+  const build = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const building = installations.ensure(target, owner, async ({ beforeInstall }) => {
+    await build.promise;
+    beforeInstall();
+  });
+  const stopping = installations.stop(lane, () => release.promise);
+  build.resolve();
+  await expect(building).rejects.toThrow("ended");
+  release.resolve();
+  await stopping;
+});
+
+test("failed installation releases a waiting stop without marking the lane ready", async () => {
+  const installations = new OneInstallations(() => [lane]);
+  const install = Promise.withResolvers<void>();
+  const installing = installations.ensure(target, owner, async ({ beforeInstall }) => {
+    beforeInstall();
+    await install.promise;
+  });
+  const stopping = installations.stop(lane, async () => "released");
+  install.reject(new Error("simctl failed"));
+  await expect(installing).rejects.toThrow("simctl failed");
+  await expect(stopping).resolves.toBe("released");
+  expect(installations.ready(lane)).toBe(false);
+});

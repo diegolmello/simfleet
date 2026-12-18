@@ -138,9 +138,11 @@ function usage(): never {
   simfleet lane launch [laneId] [--wait] [--timeout <seconds>] [--platform ios|android]
                                       (re)start the app; --wait also waits for the bundle on Metro lanes
   simfleet lane wait [laneId] [--timeout <seconds>] [--platform ios|android]
-                                      block until the app finished loading the JS bundle since its latest launch
+                                      Metro lanes only. Wait for the JS bundle from the latest launch
                                       (default timeout ${DEFAULT_BUNDLE_TIMEOUT_SECONDS}s)
-  simfleet lane <stop|log> [laneId] [--platform ios|android]
+  simfleet lane stop [laneId] [--platform ios|android]
+  simfleet lane log [laneId] [--platform ios|android]
+                                      Metro lanes only. Show the Metro log
   simfleet lane open-url [laneId] <url-or-path> [--platform ios|android]
                                       launch, wait, stop, log and open-url act on this worktree's lane
                                       when no laneId is given; --platform picks one when it holds two`;

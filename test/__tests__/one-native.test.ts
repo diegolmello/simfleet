@@ -21,8 +21,9 @@ function createOneProject(debugBundleId = "com.example.fixture.dev"): string {
     const bundleId = debug ? ${JSON.stringify(debugBundleId)} : "com.example.fixture";
     fs.appendFileSync("steps", debug ? "build debug\\n" : "build release\\n");
     fs.writeFileSync("build-environment", process.env.APP_ENV + ":" + process.env.METRO_PORT_ECHO);
-    fs.mkdirSync(app, { recursive: true });
-    fs.copyFileSync("App.js", app + "/bundle.js");
+    fs.mkdirSync(app + "/assets/javascript", { recursive: true });
+    if (!fs.existsSync(app + "/assets/link")) fs.symlinkSync(".", app + "/assets/link");
+    fs.writeFileSync(app + "/assets/javascript/bundle.js", fs.readFileSync("App.js"));
     if (!fs.existsSync(app + "/Fixture")) fs.writeFileSync(app + "/Fixture", "same executable");
     if (!fs.existsSync(app + "/Info.plist")) fs.writeFileSync(app + "/Info.plist", '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>' + bundleId + '</string><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>');
   `);
@@ -32,7 +33,7 @@ function createOneProject(debugBundleId = "com.example.fixture.dev"): string {
     if (command === "install") {
       fs.appendFileSync("steps", "install start\\n");
       await Bun.sleep(50);
-      fs.appendFileSync(udid, fs.readFileSync(app + "/bundle.js"));
+      fs.appendFileSync(udid, fs.readFileSync(app + "/assets/javascript/bundle.js"));
       fs.writeFileSync("installed-app", app);
       fs.appendFileSync("steps", "install finish\\n");
     } else if (command === "get_app_container" && fs.existsSync("installed-app")) {
@@ -76,7 +77,7 @@ describe("One native builds", () => {
     });
   });
 
-  test("rebuilds and reinstalls when only the embedded app code changes", () => {
+  test("rebuilds and reinstalls when only the nested embedded app code changes", () => {
     const worktreePath = createOneProject();
     const completed = runNative(worktreePath, `
       await Bun.write("App.js", "first\\n");
