@@ -160,12 +160,7 @@ function matchesFilesPattern(relative, pattern) {
 // the first build, so only the files a package publishes count.
 function publishedFileFilter(packageRoot) {
   const isInstalledPackage = packageRoot.split(path.sep).includes("node_modules");
-  let files;
-  try {
-    files = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8")).files;
-  } catch {
-    files = undefined;
-  }
+  const files = readManifest(packageRoot).files;
   const isReadableFilesList =
     Array.isArray(files) && files.every((pattern) => typeof pattern === "string");
   if (!isInstalledPackage || !isReadableFilesList || typeof path.matchesGlob !== "function") {
@@ -182,19 +177,11 @@ function publishedFileFilter(packageRoot) {
   };
 }
 
-function isDirectoryEntry(root, entry) {
-  if (entry.isDirectory()) return true;
-  return (
-    entry.isSymbolicLink() &&
-    (fs.statSync(path.join(root, entry.name), { throwIfNoEntry: false })?.isDirectory() ?? false)
-  );
-}
-
-function directoriesAsNamedOnDisk(root, entries, wantedNames) {
+function directoriesAsNamedOnDisk(root, entryNames, wantedNames) {
   const wanted = new Set(wantedNames.map((name) => name.toLowerCase()));
-  return entries
-    .filter((entry) => wanted.has(entry.name.toLowerCase()) && isDirectoryEntry(root, entry))
-    .map((entry) => entry.name)
+  return entryNames
+    .filter((entryName) => wanted.has(entryName.toLowerCase()))
+    .filter((entryName) => fs.statSync(path.join(root, entryName), { throwIfNoEntry: false })?.isDirectory() ?? false)
     .sort();
 }
 
@@ -202,11 +189,11 @@ function dependencyNativeFiles(projectRoot, name) {
   let packageRoot;
   try {
     packageRoot = fs.realpathSync(path.join(projectRoot, "node_modules", name));
-    const entries = fs.readdirSync(packageRoot, { withFileTypes: true });
-    const podspecs = entries.map((entry) => entry.name).filter((entryName) => entryName.endsWith(".podspec"));
+    const entryNames = fs.readdirSync(packageRoot);
+    const podspecs = entryNames.filter((entryName) => entryName.endsWith(".podspec"));
     const directories = directoriesAsNamedOnDisk(
       packageRoot,
-      entries,
+      entryNames,
       name === "react-native"
         ? [...DEPENDENCY_NATIVE_DIRECTORIES, ...REACT_NATIVE_NATIVE_DIRECTORIES]
         : DEPENDENCY_NATIVE_DIRECTORIES
