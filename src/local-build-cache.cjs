@@ -4,6 +4,8 @@ const os = require("node:os");
 const path = require("node:path");
 const {
   calculateNativeFingerprint,
+  calculateNativeInputs,
+  onlyAddsDependencyFiles,
   readProjectConfig,
   xcodeIdentity,
 } = require("./native-fingerprint.cjs");
@@ -11,6 +13,7 @@ const {
 const CACHES_ROOT = path.join(os.homedir(), "Library", "Caches");
 const DEFAULT_CACHE_DIRECTORY = path.join(CACHES_ROOT, "Sim Fleet", "native");
 const GIGABYTE = 1024 ** 3;
+const ALIAS_FILE = "alias.json";
 const DEFAULT_MAX_CACHE_GB = 20;
 
 // Each project keeps its artifacts under its own cache directory so two apps
@@ -51,11 +54,16 @@ function entryDirectory(context, options = {}) {
   );
 }
 
+function memoPathFor(context, options) {
+  return path.join(cacheRoot(context, options), "fingerprint-memo.json");
+}
+
 async function calculateFingerprintHash(context, options = {}) {
-  return calculateNativeFingerprint({
-    ...context,
-    memoPath: path.join(cacheRoot(context, options), "fingerprint-memo.json"),
-  });
+  return calculateNativeFingerprint({ ...context, memoPath: memoPathFor(context, options) });
+}
+
+async function calculateFingerprintInputs(context, options = {}) {
+  return calculateNativeInputs({ ...context, memoPath: memoPathFor(context, options) });
 }
 
 function isNativeArtifact(artifactPath) {
@@ -65,7 +73,7 @@ function isNativeArtifact(artifactPath) {
   return artifactPath.endsWith(".apk") && stat.isFile();
 }
 
-function cachedApp(entry) {
+function ownArtifact(entry) {
   try {
     const metadata = JSON.parse(fs.readFileSync(path.join(entry, "artifact.json"), "utf8"));
     const appPath = path.join(entry, metadata.appDirectory);
@@ -75,6 +83,21 @@ function cachedApp(entry) {
   } catch {
     return null;
   }
+}
+
+function aliasedArtifact(entry) {
+  try {
+    const { fingerprint } = JSON.parse(fs.readFileSync(path.join(entry, ALIAS_FILE), "utf8"));
+    const appPath = ownArtifact(path.join(path.dirname(entry), safeSegment(fingerprint)));
+    if (appPath) markUsed(entry);
+    return appPath;
+  } catch {
+    return null;
+  }
+}
+
+function cachedApp(entry) {
+  return ownArtifact(entry) ?? aliasedArtifact(entry);
 }
 
 function markUsed(entry) {
@@ -238,12 +261,30 @@ async function uploadBuildCache(context, options = {}) {
         2
       )}\n`
     );
+    fs.rmSync(path.join(entry, ALIAS_FILE), { force: true });
   } finally {
     fs.rmSync(temporaryPath, { recursive: true, force: true });
     fs.rmSync(lockPath, { force: true });
   }
   const capGb = maxCacheGb(options);
   if (capGb > 0) evictLeastRecentlyUsed(cacheRoot(context, options), capGb * GIGABYTE, entry);
+}
+
+// After a build, the fingerprint may differ only because the build added files
+// inside dependencies. The cache then answers that fingerprint with the build
+// it just stored, so the next ensure in this worktree does not rebuild.
+async function recordBuildCreatedFiles(context, inputsBeforeBuild, options = {}) {
+  if (inputsBeforeBuild.fingerprint !== context.fingerprintHash) return null;
+  const inputsAfterBuild = await calculateFingerprintInputs(context, options);
+  if (inputsAfterBuild.fingerprint === context.fingerprintHash) return null;
+  if (!onlyAddsDependencyFiles(inputsBeforeBuild.digests, inputsAfterBuild.digests)) return null;
+  const aliasEntry = entryDirectory({ ...context, fingerprintHash: inputsAfterBuild.fingerprint }, options);
+  if (ownArtifact(aliasEntry)) return inputsAfterBuild.fingerprint;
+  fs.mkdirSync(aliasEntry, { recursive: true });
+  const temporaryPath = path.join(aliasEntry, `${ALIAS_FILE}.${process.pid}`);
+  fs.writeFileSync(temporaryPath, `${JSON.stringify({ fingerprint: context.fingerprintHash })}\n`);
+  fs.renameSync(temporaryPath, path.join(aliasEntry, ALIAS_FILE));
+  return inputsAfterBuild.fingerprint;
 }
 
 function releaseBuildCache(context, options = {}) {
@@ -258,6 +299,8 @@ function releaseBuildCache(context, options = {}) {
 
 module.exports = {
   calculateFingerprintHash,
+  calculateFingerprintInputs,
+  recordBuildCreatedFiles,
   resolveBuildCache,
   uploadBuildCache,
   releaseBuildCache,

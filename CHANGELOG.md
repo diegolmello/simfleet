@@ -53,6 +53,25 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A worktree's first native build no longer forces a second one. A build can add files inside
+  dependencies, such as the xcframeworks `react-native-audio-api`'s pod prepare script downloads, which
+  changes the worktree's fingerprint. After a build, `native ensure` hashes the native inputs again; if
+  the build only added files under `node_modules` and changed no existing input, the cache answers the
+  new fingerprint with the build it just stored. Any other difference still rebuilds.
+- A dependency's native code for one platform no longer changes the other platform's fingerprint.
+  iOS hashes a dependency's `ios`, `apple`, `cpp` and `common` folders, Android its `android`, `cpp`
+  and `common` folders, and both skip folders named after the other platform inside them (such as
+  Android binaries an Android build downloads under `common/`). Finder `.DS_Store` files no longer
+  count. Building Android in a worktree, or opening its folders in Finder, no longer turns its next
+  iOS `native ensure` into a rebuild.
+- A linked worktree uses its main checkout's `.sim-fleet/project.json` for the native fingerprint and
+  cache, as the rest of simfleet already does, even when it has a copy of its own. Before, a worktree
+  without one fell back to the generic `Sim Fleet` cache and the default fingerprint inputs, so it
+  never reused builds from the main checkout or the project's cache. The main-checkout lookup ignores
+  `GIT_DIR` and related variables inherited from a calling git hook.
+- A dependency's native folder whose name differs in case from simfleet's list, such as
+  react-native-reanimated's `Common/`, is hashed under its on-disk name. A symlinked native folder
+  counts again, and a native folder that cannot be read no longer drops the dependency's other folders.
 - `lane down` stops the agent-device daemon that ran in the lane's state directory
   (`agent-device daemon stop --state-dir`) before it deletes that directory; before, the daemon kept
   running with no lane and no state directory. When the daemon cannot be stopped, the directory stays,

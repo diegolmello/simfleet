@@ -11,11 +11,23 @@ const provider = require("../src/local-build-cache.cjs") as {
     options: CacheOptions & { rebuild?: boolean },
   ) => Promise<string | null>;
   uploadBuildCache: (context: CacheContext, options: CacheOptions) => Promise<void>;
+  calculateFingerprintInputs: (context: CacheContext, options?: CacheOptions) => Promise<NativeInputs>;
+  recordBuildCreatedFiles: (
+    context: CacheContext,
+    inputsBeforeBuild: NativeInputs,
+    options?: CacheOptions,
+  ) => Promise<string | null>;
   _testing: {
     entryDirectory: (context: CacheContext, options: CacheOptions) => string;
     cachedApp: (entry: string) => string | null;
   };
 };
+
+const nativeFingerprint = require("../src/native-fingerprint.cjs") as {
+  nativeInputEntries: (projectRoot: string, platform: string) => { key: string }[];
+};
+
+type NativeInputs = { fingerprint: string; digests: Record<string, string> };
 
 type CacheContext = {
   platform: string;
@@ -452,6 +464,131 @@ describe("native fingerprint inputs", () => {
     expect(afterNative).not.toBe(before);
   });
 
+  test("a linked worktree without its own project config uses the main checkout's", async () => {
+    const main = project();
+    writeFile(main, "sdk/Native.m", "@implementation Native @end\n");
+    commitAll(main);
+    writeFile(main, ".git/info/exclude", ".sim-fleet/\n");
+    writeFile(
+      main,
+      ".sim-fleet/project.json",
+      JSON.stringify({ projectName: "fixture-app", nativeFingerprint: { localNativeDirectories: ["sdk"] } }),
+    );
+    const worktree = path.join(temporaryDirectory("fleet-fingerprint-worktree-"), "feature");
+    execFileSync("git", ["-C", main, "worktree", "add", "-q", "--detach", worktree]);
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const context = (projectRoot: string) => ({
+      platform: "ios",
+      projectRoot,
+      runOptions: { configuration: "Debug" },
+      fingerprintHash: "same",
+    });
+
+    const projectCache = {} as CacheOptions;
+
+    const mainFingerprint = await fingerprint(main, cache);
+    const worktreeFingerprint = await fingerprint(worktree, cache);
+    writeFile(worktree, "sdk/Native.m", "@implementation Native - (void)edit {} @end\n");
+    const afterDeclaredInputEdit = await fingerprint(worktree, cache);
+
+    expect(worktreeFingerprint).toBe(mainFingerprint);
+    expect(afterDeclaredInputEdit).not.toBe(worktreeFingerprint);
+    expect(provider._testing.entryDirectory(context(worktree), projectCache)).toBe(
+      provider._testing.entryDirectory(context(main), projectCache),
+    );
+    expect(provider._testing.entryDirectory(context(main), projectCache)).toContain(
+      `${path.sep}fixture-app Sim Fleet${path.sep}`,
+    );
+  });
+
+  test("a linked worktree with its own project config still uses the main checkout's", async () => {
+    const main = project();
+    writeFile(main, ".git/info/exclude", ".sim-fleet/\n");
+    writeFile(main, ".sim-fleet/project.json", JSON.stringify({ projectName: "fixture-app" }));
+    const worktree = path.join(temporaryDirectory("fleet-fingerprint-worktree-"), "feature");
+    execFileSync("git", ["-C", main, "worktree", "add", "-q", "--detach", worktree]);
+    writeFile(worktree, ".sim-fleet/project.json", JSON.stringify({ projectName: "stale-copy" }));
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const worktreeContext = {
+      platform: "ios",
+      projectRoot: worktree,
+      runOptions: { configuration: "Debug" },
+      fingerprintHash: "same",
+    };
+
+    expect(await fingerprint(worktree, cache)).toBe(await fingerprint(main, cache));
+    expect(provider._testing.entryDirectory(worktreeContext, {} as CacheOptions)).toContain(
+      `${path.sep}fixture-app Sim Fleet${path.sep}`,
+    );
+  });
+
+  test("a GIT_DIR set by a calling hook does not redirect the main checkout lookup", () => {
+    const main = project();
+    const worktree = path.join(temporaryDirectory("fleet-fingerprint-worktree-"), "feature");
+    execFileSync("git", ["-C", main, "worktree", "add", "-q", "--detach", worktree]);
+    const unrelated = project();
+    const gitCheckoutModule = path.resolve(import.meta.dir, "../src/git-checkout.cjs");
+
+    const resolvedMain = execFileSync(
+      process.execPath,
+      ["-e", `console.log(require(${JSON.stringify(gitCheckoutModule)}).mainCheckoutFor(${JSON.stringify(worktree)}))`],
+      { encoding: "utf8", env: { ...process.env, GIT_DIR: path.join(unrelated, ".git") } },
+    ).trim();
+
+    expect(fs.realpathSync(resolvedMain)).toBe(fs.realpathSync(main));
+  });
+
+  test("a worktree created after a failed lookup at its path still finds its main checkout", () => {
+    const main = project();
+    const worktree = path.join(temporaryDirectory("fleet-fingerprint-worktree-"), "feature");
+    const gitCheckout = require("../src/git-checkout.cjs") as {
+      mainCheckoutFor: (directory: string) => string | null;
+    };
+
+    const beforeCreation = gitCheckout.mainCheckoutFor(worktree);
+    execFileSync("git", ["-C", main, "worktree", "add", "-q", "--detach", worktree]);
+    const afterCreation = gitCheckout.mainCheckoutFor(worktree);
+
+    expect(beforeCreation).toBeNull();
+    expect(fs.realpathSync(afterCreation ?? "")).toBe(fs.realpathSync(main));
+  });
+
+  test("a dependency's native folder that is a symlink counts", async () => {
+    const root = project({ "@app/linked-kit": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    writeFile(root, "native-sources/ios/Kit.m", "@implementation Kit @end\n");
+    writeFile(root, "node_modules/@app/linked-kit/package.json", '{"name":"@app/linked-kit"}');
+    fs.symlinkSync(path.join(root, "native-sources", "ios"), path.join(root, "node_modules/@app/linked-kit/ios"));
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, "native-sources/ios/Kit.m", "@implementation Kit - (void)edit {} @end\n");
+
+    expect(await fingerprint(root, cache)).not.toBe(before);
+  });
+
+  test("a native folder that cannot be read leaves the dependency's other native folders counted", async () => {
+    const root = project({ "react-native-looped": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const packageRoot = "node_modules/react-native-looped";
+    writeFile(root, `${packageRoot}/package.json`, JSON.stringify({ name: "react-native-looped" }));
+    writeFile(root, `${packageRoot}/ios/Looped.m`, "@implementation Looped @end\n");
+    fs.symlinkSync("android", path.join(root, packageRoot, "android"));
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, `${packageRoot}/ios/Looped.m`, "@implementation Looped - (void)edit {} @end\n");
+
+    expect(await fingerprint(root, cache)).not.toBe(before);
+  });
+
+  test("a dependency's native folder is keyed by its name on disk", () => {
+    const root = project({ "react-native-reanimated": "4.0.0" });
+    writeFile(root, "node_modules/react-native-reanimated/package.json", '{"name":"react-native-reanimated"}');
+    writeFile(root, "node_modules/react-native-reanimated/Common/cpp/Reanimated.cpp", "int reanimated = 1;\n");
+
+    const keys = nativeFingerprint.nativeInputEntries(root, "ios").map(({ key }) => key);
+
+    expect(keys).toContain("node_modules/react-native-reanimated/Common/cpp/Reanimated.cpp");
+  });
   test("identical projects with different mtimes share one fingerprint", async () => {
     const cache = temporaryDirectory("fleet-fingerprint-cache-");
     const copies = [project({ "react-native-camera": "1.0.0" }), project({ "react-native-camera": "1.0.0" })];
@@ -491,6 +628,101 @@ describe("native fingerprint inputs", () => {
     writeFile(root, "Gemfile.lock", "cocoapods (1.16.2)\n");
 
     expect(await fingerprint(root, cache)).not.toBe(before);
+  });
+
+  test("a dependency's native code for one platform leaves the other platform's fingerprint alone", async () => {
+    const root = project({ "react-native-codec": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const packageRoot = "node_modules/react-native-codec";
+    writeFile(root, `${packageRoot}/package.json`, '{"name":"react-native-codec"}');
+    writeFile(root, `${packageRoot}/ios/Codec.mm`, "@implementation Codec @end\n");
+    writeFile(root, `${packageRoot}/android/src/main/Codec.kt`, "class Codec\n");
+
+    const iosBefore = await fingerprint(root, cache, "ios");
+    const androidBefore = await fingerprint(root, cache, "android");
+    writeFile(root, `${packageRoot}/android/src/main/Codec.kt`, "class Codec { val edited = true }\n");
+    writeFile(root, `${packageRoot}/common/external/android/arm64-v8a/libcodec.a`, "archive\n");
+    const iosAfterAndroidEdit = await fingerprint(root, cache, "ios");
+    const androidAfterAndroidEdit = await fingerprint(root, cache, "android");
+    writeFile(root, `${packageRoot}/ios/Codec.mm`, "@implementation Codec - (void)edit {} @end\n");
+
+    expect(iosAfterAndroidEdit).toBe(iosBefore);
+    expect(androidAfterAndroidEdit).not.toBe(androidBefore);
+    expect(await fingerprint(root, cache, "android")).toBe(androidAfterAndroidEdit);
+    expect(await fingerprint(root, cache, "ios")).not.toBe(iosBefore);
+  });
+
+  test("Finder .DS_Store files leave the fingerprint alone", async () => {
+    const root = project({ "react-native-codec": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    writeFile(root, "node_modules/react-native-codec/package.json", '{"name":"react-native-codec"}');
+    writeFile(root, "node_modules/react-native-codec/ios/Codec.mm", "@implementation Codec @end\n");
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, "node_modules/react-native-codec/ios/.DS_Store", "finder\n");
+    writeFile(root, "ios/.DS_Store", "finder\n");
+
+    expect(await fingerprint(root, cache)).toBe(before);
+  });
+
+  async function buildStoredBeforeInstallDownloads() {
+    const root = project({ "react-native-audio-api": "1.0.0" });
+    const cache = { cacheDirectory: temporaryDirectory("fleet-build-cache-") };
+    writeFile(root, "node_modules/react-native-audio-api/package.json", '{"name":"react-native-audio-api"}');
+    writeFile(root, "node_modules/react-native-audio-api/ios/AudioAPI.mm", "@implementation AudioAPI @end\n");
+    const inputsBeforeBuild = await provider.calculateFingerprintInputs(
+      { platform: "ios", projectRoot: root, runOptions: { configuration: "Debug" }, fingerprintHash: "unused" },
+      cache,
+    );
+    const context = {
+      platform: "ios",
+      projectRoot: root,
+      runOptions: { configuration: "Debug" },
+      fingerprintHash: inputsBeforeBuild.fingerprint,
+    };
+    const builtApp = path.join(temporaryDirectory("fleet-build-output-"), "Example.app");
+    writeFile(builtApp, "Example", "binary");
+    await provider.uploadBuildCache({ ...context, buildPath: builtApp }, cache);
+    return { root, cache, context, inputsBeforeBuild };
+  }
+
+  function cachedAt(context: CacheContext, fingerprintHash: string, cache: CacheOptions) {
+    return provider._testing.cachedApp(provider._testing.entryDirectory({ ...context, fingerprintHash }, cache));
+  }
+
+  test("a build that only adds files inside a dependency is reused at the fingerprint it leaves behind", async () => {
+    const { root, cache, context, inputsBeforeBuild } = await buildStoredBeforeInstallDownloads();
+    writeFile(root, "node_modules/react-native-audio-api/ios/xcframeworks/libogg.xcframework/Info.plist", "<plist/>\n");
+
+    const recorded = await provider.recordBuildCreatedFiles(context, inputsBeforeBuild, cache);
+    const fingerprintAfterBuild = await fingerprint(root, cache.cacheDirectory);
+
+    expect(fingerprintAfterBuild).not.toBe(inputsBeforeBuild.fingerprint);
+    expect(recorded).toBe(fingerprintAfterBuild);
+    expect(cachedAt(context, fingerprintAfterBuild, cache)).toBe(
+      cachedAt(context, inputsBeforeBuild.fingerprint, cache),
+    );
+  });
+
+  test("a build during which an existing native file changed is not reused at the new fingerprint", async () => {
+    const { root, cache, context, inputsBeforeBuild } = await buildStoredBeforeInstallDownloads();
+    writeFile(root, "node_modules/react-native-audio-api/ios/xcframeworks/libogg.xcframework/Info.plist", "<plist/>\n");
+    writeFile(root, "node_modules/react-native-audio-api/ios/AudioAPI.mm", "@implementation AudioAPI - (void)edit {} @end\n");
+
+    const recorded = await provider.recordBuildCreatedFiles(context, inputsBeforeBuild, cache);
+
+    expect(recorded).toBeNull();
+    expect(cachedAt(context, await fingerprint(root, cache.cacheDirectory), cache)).toBeNull();
+  });
+
+  test("a native file added outside node_modules during a build is not reused at the new fingerprint", async () => {
+    const { root, cache, context, inputsBeforeBuild } = await buildStoredBeforeInstallDownloads();
+    writeFile(root, "ios/Generated.swift", "let generated = true\n");
+
+    const recorded = await provider.recordBuildCreatedFiles(context, inputsBeforeBuild, cache);
+
+    expect(recorded).toBeNull();
+    expect(cachedAt(context, await fingerprint(root, cache.cacheDirectory), cache)).toBeNull();
   });
 });
 

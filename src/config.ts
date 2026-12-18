@@ -1,7 +1,10 @@
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+
+const { mainCheckoutFor } = require("./git-checkout.cjs") as {
+  mainCheckoutFor: (directory: string) => string | null;
+};
 
 export const APP_ENVIRONMENTS = ["development", "staging", "preprod", "production"] as const;
 export const BUILD_MODES = ["debug", "release"] as const;
@@ -101,17 +104,6 @@ export const PROJECT_CONFIG_RELATIVE_PATH = path.join(".sim-fleet", "project.jso
 
 function hasProjectConfig(directory: string): boolean {
   return fs.existsSync(path.join(directory, PROJECT_CONFIG_RELATIVE_PATH));
-}
-
-function mainCheckoutFor(directory: string): string | null {
-  const result = spawnSync(
-    "git",
-    ["-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-  );
-  if (result.status !== 0) return null;
-  const commonDirectory = result.stdout.trim();
-  return path.basename(commonDirectory) === ".git" ? path.dirname(commonDirectory) : null;
 }
 
 /**
