@@ -108,3 +108,40 @@ test("failed installation releases a waiting stop without marking the lane ready
   await expect(stopping).resolves.toBe("released");
   expect(installations.ready(lane)).toBe(false);
 });
+
+test("a lane reports itself stopping while its stop waits on an install", async () => {
+  const installations = new OneInstallations(() => [lane]);
+  const install = Promise.withResolvers<void>();
+  const installing = installations.ensure(target, owner, async ({ beforeInstall }) => {
+    beforeInstall();
+    await install.promise;
+  });
+  const stopping = installations.stop(lane, async () => undefined);
+  expect(installations.stopping(lane)).toBe(true);
+  install.resolve();
+  await Promise.all([installing, stopping]);
+  expect(installations.stopping(lane)).toBe(false);
+});
+
+test("a stop that arrives during preparation releases only after preparation finishes", async () => {
+  const installations = new OneInstallations(() => [lane]);
+  installations.beginPreparation(lane);
+  const events: string[] = [];
+  const stopping = installations.stop(lane, async () => {
+    events.push("released");
+  });
+  await Promise.resolve();
+  expect(events).toEqual([]);
+  installations.finishPreparation(lane);
+  await stopping;
+  expect(events).toEqual(["released"]);
+});
+
+test("a build cannot start on a lane whose stop has begun", async () => {
+  const installations = new OneInstallations(() => [lane]);
+  const release = Promise.withResolvers<void>();
+  const stopping = installations.stop(lane, () => release.promise);
+  await expect(installations.ensure(target, owner, async () => undefined)).rejects.toThrow("stopping");
+  release.resolve();
+  await stopping;
+});

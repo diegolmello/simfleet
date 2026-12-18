@@ -4,39 +4,46 @@ import type { FleetSession } from "./state";
 
 type Target = Pick<FleetSession, "worktreePath" | "simulatorUdid" | "mode">;
 type Lane = Target & Pick<FleetSession, "id" | "environment" | "owner">;
-type DeviceOperation = ReturnType<typeof Promise.withResolvers<void>>;
 type BuildOptions = { environment: AppEnvironment; beforeInstall: () => void };
+type Phase = "preparing" | "idle" | "building" | "installing" | "ready";
+type LaneActivity = {
+  phase: Phase;
+  stopping: boolean;
+  deviceBusy: ReturnType<typeof Promise.withResolvers<void>> | null;
+};
 
 export class OneInstallations {
-  private readonly installed = new Map<string, string>();
-  private readonly building = new Set<string>();
-  private readonly preparing = new Map<string, DeviceOperation>();
-  private readonly installing = new Map<string, DeviceOperation>();
-  private readonly stopping = new Set<string>();
+  private readonly activities = new Map<string, LaneActivity>();
 
   constructor(private readonly lanes: () => Lane[]) {}
 
   beginPreparation(lane: Lane): void {
-    this.preparing.set(lane.id, Promise.withResolvers<void>());
+    this.activities.set(lane.id, { phase: "preparing", stopping: false, deviceBusy: Promise.withResolvers<void>() });
   }
 
   finishPreparation(lane: Lane): void {
-    this.preparing.get(lane.id)?.resolve();
-    this.preparing.delete(lane.id);
+    const activity = this.activities.get(lane.id);
+    if (activity?.phase === "preparing") this.releaseDevice(activity, "idle");
   }
 
   async stop<T>(lane: Lane, release: () => Promise<T>): Promise<T> {
-    this.stopping.add(lane.id);
+    const activity = this.activityFor(lane);
+    activity.stopping = true;
+    await activity.deviceBusy?.promise;
     try {
-      await (this.preparing.get(lane.id) ?? this.installing.get(lane.id))?.promise;
       return await release();
     } finally {
-      this.stopping.delete(lane.id);
+      if (this.activities.get(lane.id) === activity) this.activities.delete(lane.id);
     }
   }
 
+  stopping(lane: Lane): boolean {
+    return this.activities.get(lane.id)?.stopping ?? false;
+  }
+
   ready(lane: Lane): boolean {
-    return !this.stopping.has(lane.id) && this.installed.get(lane.simulatorUdid) === lane.id;
+    const activity = this.activities.get(lane.id);
+    return activity?.phase === "ready" && !activity.stopping;
   }
 
   async ensure<T>(
@@ -52,27 +59,42 @@ export class OneInstallations {
     if (lane.owner && (!caller || !sameAgent(lane.owner, caller))) {
       throw new Error("Only the lane owner can install a One app");
     }
-    if (this.preparing.has(lane.id)) throw new Error("The One lane is still preparing its device");
-    if (this.stopping.has(lane.id)) throw new Error("The One lane is stopping");
-    if (this.building.has(simulatorUdid)) {
+    const activity = this.activityFor(lane);
+    if (activity.stopping) throw new Error("The One lane is stopping");
+    if (activity.phase === "preparing") throw new Error("The One lane is still preparing its device");
+    if (activity.phase === "building" || activity.phase === "installing") {
       throw new Error("A One build is already running for this simulator");
     }
     const beforeInstall = () => {
-      if (this.stopping.has(lane.id) || !this.lanes().some((candidate) => candidate.id === lane.id)) {
+      const current = this.activities.get(lane.id) === activity && !activity.stopping;
+      if (!current || !this.lanes().some((candidate) => candidate.id === lane.id)) {
         throw new Error("The One lane ended during the build");
       }
-      this.installing.set(lane.id, Promise.withResolvers<void>());
+      activity.phase = "installing";
+      activity.deviceBusy = Promise.withResolvers<void>();
     };
-    this.installed.delete(simulatorUdid);
-    this.building.add(simulatorUdid);
+    activity.phase = "building";
+    let installedPhase: Phase = "idle";
     try {
       const installation = await build({ environment: lane.environment, beforeInstall });
-      if (!this.stopping.has(lane.id)) this.installed.set(simulatorUdid, lane.id);
+      installedPhase = "ready";
       return installation;
     } finally {
-      this.installing.get(lane.id)?.resolve();
-      this.installing.delete(lane.id);
-      this.building.delete(simulatorUdid);
+      this.releaseDevice(activity, installedPhase);
     }
+  }
+
+  private activityFor(lane: Lane): LaneActivity {
+    const existing = this.activities.get(lane.id);
+    if (existing) return existing;
+    const activity: LaneActivity = { phase: "idle", stopping: false, deviceBusy: null };
+    this.activities.set(lane.id, activity);
+    return activity;
+  }
+
+  private releaseDevice(activity: LaneActivity, phase: Phase): void {
+    activity.phase = phase;
+    activity.deviceBusy?.resolve();
+    activity.deviceBusy = null;
   }
 }

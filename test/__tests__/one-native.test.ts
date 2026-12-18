@@ -48,7 +48,7 @@ function createOneProject(debugBundleId = "com.example.fixture.dev"): string {
 
 function runNative(worktreePath: string, script: string) {
   return Bun.spawnSync([process.execPath, "-e", `
-    import { ensureNativeShell, nativeBuildPlan } from ${JSON.stringify(nativeModule)};
+    import { ensureOneApp, nativeBuildPlan } from ${JSON.stringify(nativeModule)};
     ${script}
   `], {
     cwd: worktreePath,
@@ -81,9 +81,9 @@ describe("One native builds", () => {
     const worktreePath = createOneProject();
     const completed = runNative(worktreePath, `
       await Bun.write("App.js", "first\\n");
-      await ensureNativeShell(process.cwd(), "${simulatorUdid}", "debug");
+      await ensureOneApp(process.cwd(), "${simulatorUdid}", "debug");
       await Bun.write("App.js", "second\\n");
-      const ensured = await ensureNativeShell(process.cwd(), "${simulatorUdid}", "debug");
+      const ensured = await ensureOneApp(process.cwd(), "${simulatorUdid}", "debug");
       console.log(JSON.stringify(ensured));
     `);
     expect(completed.stderr.toString()).toBe("");
@@ -101,8 +101,8 @@ describe("One native builds", () => {
     const worktreePath = createOneProject();
     const completed = runNative(worktreePath, `
       await Promise.all([
-        ensureNativeShell(process.cwd(), "${simulatorUdid}", "debug"),
-        ensureNativeShell(process.cwd() + "/.", "${secondSimulatorUdid}", "release"),
+        ensureOneApp(process.cwd(), "${simulatorUdid}", "debug"),
+        ensureOneApp(process.cwd() + "/.", "${secondSimulatorUdid}", "release"),
       ]);
     `);
     expect(completed.stderr.toString()).toBe("");
@@ -118,7 +118,7 @@ describe("One native builds", () => {
     const worktreePath = createOneProject();
     const completed = runNative(worktreePath, `
       import fs from "node:fs";
-      await ensureNativeShell(process.cwd(), "${simulatorUdid}", "release", {
+      await ensureOneApp(process.cwd(), "${simulatorUdid}", "release", {
         environment: "staging",
         beforeInstall() {
           fs.appendFileSync("steps", "guard\\n");
@@ -136,9 +136,9 @@ describe("One native builds", () => {
   test("rejects an unchanged app after the build script succeeds", () => {
     const worktreePath = createOneProject();
     const completed = runNative(worktreePath, `
-      await ensureNativeShell(process.cwd(), "${simulatorUdid}", "debug");
+      await ensureOneApp(process.cwd(), "${simulatorUdid}", "debug");
       await Bun.write("build.ts", "");
-      await ensureNativeShell(process.cwd(), "${secondSimulatorUdid}", "debug");
+      await ensureOneApp(process.cwd(), "${secondSimulatorUdid}", "debug");
     `);
     expect(completed.exitCode).toBe(1);
     expect(completed.stderr.toString()).toContain("One iOS build did not update");
@@ -147,7 +147,7 @@ describe("One native builds", () => {
 
   test("rejects an app with a different bundle identifier before installation", () => {
     const worktreePath = createOneProject("com.example.different");
-    const completed = runNative(worktreePath, `await ensureNativeShell(process.cwd(), "${simulatorUdid}", "debug");`);
+    const completed = runNative(worktreePath, `await ensureOneApp(process.cwd(), "${simulatorUdid}", "debug");`);
     expect(completed.exitCode).toBe(1);
     expect(completed.stderr.toString()).toContain("One iOS build produced com.example.different; expected com.example.fixture.dev");
     expect(fs.existsSync(path.join(worktreePath, simulatorUdid))).toBe(false);
@@ -155,7 +155,7 @@ describe("One native builds", () => {
 
   test("rejects Android before building", () => {
     const worktreePath = createOneProject();
-    const completed = runNative(worktreePath, `await ensureNativeShell(process.cwd(), "emulator-5554", "debug");`);
+    const completed = runNative(worktreePath, `await ensureOneApp(process.cwd(), "emulator-5554", "debug");`);
     expect(completed.exitCode).toBe(1);
     expect(completed.stderr.toString()).toContain("One native builds support iOS simulators only");
     expect(fs.existsSync(path.join(worktreePath, "steps"))).toBe(false);

@@ -24,15 +24,18 @@ function fakeFleet(options: {
   bootFails?: string[];
   unhealthyCauses?: Record<string, string[]>;
   explicitDevice?: boolean;
+  recordHealthFails?: boolean;
 }) {
   const marks = new Map<string, { kind: string; causes: string[] }>();
   const running = new Set<string>();
   const released: string[] = [];
+  const preparing = new Set<string>();
   const steps: LaneAcquireSteps<Session> = {
     explicitDevice: Boolean(options.explicitDevice),
     reserve: async () => {
       const deviceId = options.pool.find((candidate) => !marks.has(candidate) && !running.has(candidate));
       if (!deviceId) throw new Error("Every lane device is taken");
+      preparing.add(deviceId);
       return { session: { simulatorUdid: deviceId }, needsBoot: true, reused: false };
     },
     boot: async ({ simulatorUdid }) => {
@@ -43,19 +46,22 @@ function fakeFleet(options: {
       if (options.bootFails?.includes(simulatorUdid)) throw new Error("avdslim start failed");
     },
     release: async ({ simulatorUdid }) => {
+      if (preparing.has(simulatorUdid)) throw new Error("released while still preparing");
       running.delete(simulatorUdid);
       released.push(simulatorUdid);
     },
     checkHealth: async ({ simulatorUdid }) =>
       healthReport(simulatorUdid, options.unhealthyCauses?.[simulatorUdid]),
+    finishPreparation: ({ simulatorUdid }) => preparing.delete(simulatorUdid),
     recordHealth: (deviceId, causes) => {
+      if (options.recordHealthFails) throw new Error("disk full");
       if (causes.length) marks.set(deviceId, { kind: "health-check", causes });
       else marks.delete(deviceId);
     },
     recordBootTimeout: (deviceId, cause) => marks.set(deviceId, { kind: "boot-timeout", causes: [cause] }),
     isBootTimeout: (error) => error instanceof BootTimeout,
   };
-  return { steps, marks, running, released };
+  return { steps, marks, running, released, preparing };
 }
 
 describe("lane acquisition", () => {
@@ -105,6 +111,17 @@ describe("lane acquisition", () => {
     const acquired = await acquireHealthyLane(fleet.steps);
     expect(acquired.reserved.session.simulatorUdid).toBe("Pixel_API_34");
     expect(fleet.marks.get("Pixel_API_35")).toEqual({ kind: "health-check", causes: ["network"] });
+  });
+
+  test("every reserved device finishes preparing, whether it is handed out, released or the acquisition throws", async () => {
+    const handedOut = fakeFleet({ pool: ["Pixel_API_35", "Pixel_API_34"], bootTimesOut: ["Pixel_API_35"] });
+    await acquireHealthyLane(handedOut.steps);
+    expect(handedOut.released).toEqual(["Pixel_API_35"]);
+    expect(handedOut.preparing.size).toBe(0);
+
+    const throwing = fakeFleet({ pool: ["Pixel_API_35"], recordHealthFails: true });
+    await expect(acquireHealthyLane(throwing.steps)).rejects.toThrow("disk full");
+    expect(throwing.preparing.size).toBe(0);
   });
 
   test("when every device times out, the pool reports itself full", async () => {

@@ -16,6 +16,7 @@ import {
   type AppEnvironment,
   type BuildMode,
 } from "./config";
+import { createKeyedQueue } from "./keyed-queue";
 import { run } from "./system";
 
 const require = createRequire(import.meta.url);
@@ -65,6 +66,7 @@ export type NativeBuildPlan = {
 };
 
 const buildOperations = new Map<string, Promise<string>>();
+const serializeOneBuild = createKeyedQueue();
 
 function nativeRunOptions(
   platform: NativePlatform,
@@ -536,7 +538,7 @@ async function buildAndInstallOneApp(
   plan: NativeBuildPlan,
   deviceId: string,
   environment: AppEnvironment,
-  beforeInstall: (() => void) | undefined,
+  beforeInstall: () => void,
 ): Promise<string> {
   const { worktreePath, mode, bundleId } = plan;
   const artifactPath = path.join(
@@ -577,45 +579,37 @@ async function buildAndInstallOneApp(
   if (builtBundleId !== bundleId) {
     throw new Error(`One iOS build produced ${builtBundleId}; expected ${bundleId}`);
   }
-  beforeInstall?.();
+  beforeInstall();
   await installSimulatorApp(deviceId, artifactPath);
   return artifactPath;
 }
 
 export type NativeCacheOutcome = "hit" | "built" | "waited" | "forced";
 
-export async function ensureNativeShell(
+export async function ensureOneApp(
   worktreePath: string,
   deviceId: string,
   mode: BuildMode,
-  { force = false, environment = "development", beforeInstall }: {
-    force?: boolean;
+  { environment = "development", beforeInstall = () => undefined }: {
     environment?: AppEnvironment;
     beforeInstall?: () => void;
   } = {},
 ): Promise<NativeBuildPlan & { cacheOutcome: NativeCacheOutcome }> {
+  const plan = await nativeBuildPlan(worktreePath, mode, deviceId);
+  const artifactPath = await serializeOneBuild(`one:${fs.realpathSync(worktreePath)}`, () =>
+    buildAndInstallOneApp(plan, deviceId, environment, beforeInstall),
+  );
+  return { ...plan, artifactPath, installed: true, installedArtifactMatches: true, cacheOutcome: "built" };
+}
+
+export async function ensureNativeShell(
+  worktreePath: string,
+  deviceId: string,
+  mode: BuildMode,
+  { force = false }: { force?: boolean } = {},
+): Promise<NativeBuildPlan & { cacheOutcome: NativeCacheOutcome }> {
+  if (FRAMEWORK === "one") throw new Error("One apps build and install through ensureOneApp");
   const initial = await nativeBuildPlan(worktreePath, mode, deviceId);
-  if (FRAMEWORK === "one") {
-    const key = `one:${fs.realpathSync(worktreePath)}`;
-    let active = buildOperations.get(key);
-    while (active) {
-      await active.catch(() => undefined);
-      active = buildOperations.get(key);
-    }
-    const operation = buildAndInstallOneApp(initial, deviceId, environment, beforeInstall);
-    buildOperations.set(key, operation);
-    try {
-      return {
-        ...initial,
-        artifactPath: await operation,
-        installed: true,
-        installedArtifactMatches: true,
-        cacheOutcome: force ? "forced" : "built",
-      };
-    } finally {
-      buildOperations.delete(key);
-    }
-  }
   let artifactPath = force ? null : initial.artifactPath;
   let cacheOutcome: NativeCacheOutcome = artifactPath ? "hit" : force ? "forced" : "built";
   if (!artifactPath) {

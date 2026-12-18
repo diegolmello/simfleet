@@ -108,6 +108,7 @@ import {
   createRebundledRelease,
   launchEmbeddedApp,
   ensureNativeShell,
+  ensureOneApp,
   nativeBuildPlan,
   nativeIdentifierFor,
 } from "./native";
@@ -1103,6 +1104,9 @@ function reserveLane(
     if (existing && FRAMEWORK === "one" && existing.environment !== input.environment) {
       throw new HttpError("This One lane uses a different environment. Run simfleet lane down first.", 409);
     }
+    if (existing && FRAMEWORK === "one" && oneInstallations.stopping(existing)) {
+      throw new HttpError(`One lane ${existing.id} is stopping; run simfleet lane up again once it ends`, 409);
+    }
     if (existing) return { session: existing, needsBoot: false, reused: true };
     const lanes = activeLanes();
     const devices = await laneDevices(input.platform);
@@ -1191,10 +1195,8 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
             stock: Boolean(session.stock),
           })
         : runSimulatorAction(session.stock ? "boot-stock" : "boot", session.simulatorUdid),
-    release: (session) => {
-      oneInstallations.finishPreparation(session);
-      return stopLane(session, "start-failed");
-    },
+    release: (session) => stopLane(session, "start-failed"),
+    finishPreparation: (session) => oneInstallations.finishPreparation(session),
     checkHealth: (session) =>
       checkLaneDeviceHealth(session).catch((error) => failedHealthCheck(session, error)),
     recordHealth: (deviceId, causes) => {
@@ -1210,7 +1212,6 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
     if (error instanceof UnhealthyLaneDeviceError) throw new HttpError(error.message, 409);
     throw error;
   });
-  oneInstallations.finishPreparation(acquired.reserved.session);
   return finishLane(input, acquired.reserved, acquired.health, acquired.skippedUnhealthy);
 }
 
@@ -1975,14 +1976,11 @@ const server = Bun.serve<ControlSocketData>({
           startedAt: new Date().toISOString(),
         };
         nativeEnsureJobs.set(id, job);
-        const ensure = (options: Parameters<typeof ensureNativeShell>[3] = {}) =>
-          ensureNativeShell(job.worktreePath, job.simulatorUdid, job.mode, {
-            ...options,
-            force: input.force === true,
-          });
         const installation = FRAMEWORK === "one"
-          ? oneInstallations.ensure(job, requestIdentity(request), ensure)
-          : ensure();
+          ? oneInstallations.ensure(job, requestIdentity(request), (options) =>
+              ensureOneApp(job.worktreePath, job.simulatorUdid, job.mode, options),
+            )
+          : ensureNativeShell(job.worktreePath, job.simulatorUdid, job.mode, { force: input.force === true });
         invalidateStatus();
         void installation.then(
           (result) => {
