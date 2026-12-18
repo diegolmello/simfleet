@@ -20,10 +20,11 @@ function createOneProject(debugBundleId = "com.example.fixture.dev"): string {
     const app = debug ? ".one/native/ios-simulator/Fixture Dev.app" : ".one/native/ios-simulator/Fixture.app";
     const bundleId = debug ? ${JSON.stringify(debugBundleId)} : "com.example.fixture";
     fs.appendFileSync("steps", debug ? "build debug\\n" : "build release\\n");
+    fs.writeFileSync("build-environment", process.env.APP_ENV + ":" + process.env.METRO_PORT_ECHO);
     fs.mkdirSync(app, { recursive: true });
     fs.copyFileSync("App.js", app + "/bundle.js");
-    fs.writeFileSync(app + "/Fixture", "same executable");
-    fs.writeFileSync(app + "/Info.plist", '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>' + bundleId + '</string><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>');
+    if (!fs.existsSync(app + "/Fixture")) fs.writeFileSync(app + "/Fixture", "same executable");
+    if (!fs.existsSync(app + "/Info.plist")) fs.writeFileSync(app + "/Info.plist", '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>' + bundleId + '</string><key>CFBundleExecutable</key><string>Fixture</string></dict></plist>');
   `);
   fs.writeFileSync(path.join(worktreePath, "xcrun"), `#!/usr/bin/env bun
     import fs from "node:fs";
@@ -110,6 +111,37 @@ describe("One native builds", () => {
     expect([steps[0], steps[3]].sort()).toEqual(["build debug", "build release"]);
     expect(steps.slice(1, 3)).toEqual(["install start", "install finish"]);
     expect(steps.slice(4)).toEqual(["install start", "install finish"]);
+  }, 20_000);
+
+  test("builds for staging and calls the install guard after building", () => {
+    const worktreePath = createOneProject();
+    const completed = runNative(worktreePath, `
+      import fs from "node:fs";
+      await ensureNativeShell(process.cwd(), "${simulatorUdid}", "release", {
+        environment: "staging",
+        beforeInstall() {
+          fs.appendFileSync("steps", "guard\\n");
+        },
+      });
+    `);
+    expect(completed.stderr.toString()).toBe("");
+    expect(completed.exitCode).toBe(0);
+    expect(fs.readFileSync(path.join(worktreePath, "build-environment"), "utf8")).toBe("staging:embedded");
+    expect(fs.readFileSync(path.join(worktreePath, "steps"), "utf8")).toBe(
+      "build release\nguard\ninstall start\ninstall finish\n",
+    );
+  }, 20_000);
+
+  test("rejects an unchanged app after the build script succeeds", () => {
+    const worktreePath = createOneProject();
+    const completed = runNative(worktreePath, `
+      await ensureNativeShell(process.cwd(), "${simulatorUdid}", "debug");
+      await Bun.write("build.ts", "");
+      await ensureNativeShell(process.cwd(), "${secondSimulatorUdid}", "debug");
+    `);
+    expect(completed.exitCode).toBe(1);
+    expect(completed.stderr.toString()).toContain("One iOS build did not update");
+    expect(fs.existsSync(path.join(worktreePath, secondSimulatorUdid))).toBe(false);
   }, 20_000);
 
   test("rejects an app with a different bundle identifier before installation", () => {

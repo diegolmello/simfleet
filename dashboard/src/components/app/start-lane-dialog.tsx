@@ -54,15 +54,16 @@ function LaneForm({
   const [worktree, setWorktree] = useState(
     () => worktrees.find((candidate) => !laneByWorktree.has(candidate.path))?.path ?? worktrees[0]?.path ?? "",
   );
-  const [device, setDevice] = useState(initialDeviceId ?? "");
+  const one = status.config.framework === "one";
+  const availableDevices = one ? devices.filter((candidate) => candidate.platform === "ios") : devices;
+  const [device, setDevice] = useState(() => availableDevices.find((candidate) => candidate.id === initialDeviceId)?.id ?? "");
   const [environment, setEnvironment] = useState(environments[0] ?? "");
   const [mode, setMode] = useState<"debug" | "release">("debug");
-  const one = status.config.framework === "one";
   const usesMetro = !one && mode === "debug";
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const selectedDevice = devices.find((candidate) => candidate.id === device) ?? null;
+  const selectedDevice = availableDevices.find((candidate) => candidate.id === device) ?? null;
   const androidSelected = selectedDevice?.platform === "android";
   const variant = status.config.variants[environment]?.[mode];
 
@@ -75,7 +76,7 @@ function LaneForm({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
-    if (!worktree || !device || !environment || (one && androidSelected)) {
+    if (!worktree || !selectedDevice || !environment) {
       setError("Choose a worktree, a device and an environment.");
       return;
     }

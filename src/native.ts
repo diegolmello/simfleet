@@ -514,24 +514,23 @@ async function buildNativeShell(
   return artifactPath;
 }
 
-async function buildAndInstallOneApp(plan: NativeBuildPlan, deviceId: string): Promise<string> {
-  const { worktreePath, mode, bundleId } = plan;
-  const logsDirectory = path.join(FLEET_CONFIG.stateDirectory, "logs", "native");
-  fs.mkdirSync(logsDirectory, { recursive: true });
-  const logPath = path.join(logsDirectory, `one-${mode}-${randomUUID()}.log`);
-  const log = fs.openSync(logPath, "a");
-  try {
-    const environment = {
-      ...process.env,
-      ...xcodeEnvironment(projectXcodeDeveloperDirectory()),
-      ...projectBundleEnv({ environment: "development", mode, port: "embedded" }),
-    };
-    const exitCode = await runLoggedStep("bun", ["run", "build:ios"], worktreePath, environment, log);
-    if (exitCode !== 0) throw new Error(`One iOS build failed. See ${logPath}`);
-  } finally {
-    fs.closeSync(log);
+function latestAppChange(artifactPath: string): bigint | null {
+  if (!fs.existsSync(artifactPath)) return null;
+  let latest = fs.statSync(artifactPath, { bigint: true }).ctimeNs;
+  for (const entry of fs.readdirSync(artifactPath)) {
+    const { ctimeNs } = fs.lstatSync(path.join(artifactPath, entry), { bigint: true });
+    if (ctimeNs > latest) latest = ctimeNs;
   }
+  return latest;
+}
 
+async function buildAndInstallOneApp(
+  plan: NativeBuildPlan,
+  deviceId: string,
+  environment: AppEnvironment,
+  beforeInstall: (() => void) | undefined,
+): Promise<string> {
+  const { worktreePath, mode, bundleId } = plan;
   const artifactPath = path.join(
     worktreePath,
     ".one",
@@ -540,6 +539,26 @@ async function buildAndInstallOneApp(plan: NativeBuildPlan, deviceId: string): P
     `${NATIVE_SHELLS[mode].appName}.app`,
   );
   const plistPath = path.join(artifactPath, "Info.plist");
+  const previousChange = latestAppChange(artifactPath);
+  const logsDirectory = path.join(FLEET_CONFIG.stateDirectory, "logs", "native");
+  fs.mkdirSync(logsDirectory, { recursive: true });
+  const logPath = path.join(logsDirectory, `one-${mode}-${randomUUID()}.log`);
+  const log = fs.openSync(logPath, "a");
+  try {
+    const buildEnvironment = {
+      ...process.env,
+      ...xcodeEnvironment(projectXcodeDeveloperDirectory()),
+      ...projectBundleEnv({ environment, mode, port: "embedded" }),
+    };
+    const exitCode = await runLoggedStep("bun", ["run", "build:ios"], worktreePath, buildEnvironment, log);
+    if (exitCode !== 0) throw new Error(`One iOS build failed. See ${logPath}`);
+  } finally {
+    fs.closeSync(log);
+  }
+
+  if (previousChange !== null && latestAppChange(artifactPath) === previousChange) {
+    throw new Error(`One iOS build did not update ${artifactPath}. See ${logPath}`);
+  }
   const identifier = await run("plutil", [
     "-extract", "CFBundleIdentifier", "raw", "-expect", "string", "-o", "-", plistPath,
   ]);
@@ -550,6 +569,7 @@ async function buildAndInstallOneApp(plan: NativeBuildPlan, deviceId: string): P
   if (builtBundleId !== bundleId) {
     throw new Error(`One iOS build produced ${builtBundleId}; expected ${bundleId}`);
   }
+  beforeInstall?.();
   await installSimulatorApp(deviceId, artifactPath);
   return artifactPath;
 }
@@ -560,7 +580,11 @@ export async function ensureNativeShell(
   worktreePath: string,
   deviceId: string,
   mode: BuildMode,
-  { force = false }: { force?: boolean } = {},
+  { force = false, environment = "development", beforeInstall }: {
+    force?: boolean;
+    environment?: AppEnvironment;
+    beforeInstall?: () => void;
+  } = {},
 ): Promise<NativeBuildPlan & { cacheOutcome: NativeCacheOutcome }> {
   const initial = await nativeBuildPlan(worktreePath, mode, deviceId);
   if (FRAMEWORK === "one") {
@@ -570,7 +594,7 @@ export async function ensureNativeShell(
       await active.catch(() => undefined);
       active = buildOperations.get(key);
     }
-    const operation = buildAndInstallOneApp(initial, deviceId);
+    const operation = buildAndInstallOneApp(initial, deviceId, environment, beforeInstall);
     buildOperations.set(key, operation);
     try {
       return {

@@ -94,7 +94,8 @@ import {
   type LaneKind,
   type LaneSlot,
 } from "./lanes";
-import { acquireHealthyLane, UnhealthyLaneDeviceError } from "./lane-acquire";
+import { OneInstallations } from "./one-installations";
+import { acquireHealthyLane, createLaneAcquisitionQueue, UnhealthyLaneDeviceError } from "./lane-acquire";
 import { bundleStatus, launchMarker } from "./bundle";
 import { endedLaneMessage, withEndedLane, type LaneEndReason } from "./ended-lanes";
 import { assertDiskFloor } from "./disk";
@@ -397,13 +398,17 @@ async function agentsPayload() {
   return { sessions: agentSessions, devices };
 }
 
+const oneInstallations = new OneInstallations(activeLanes);
+
 function listedSessions(sessions: FleetSession[]) {
   return Promise.all(
     sessions.map(async (session) => ({
       ...session,
       platform: sessionPlatform(session),
       processRunning: session.metroPid !== null && isProcessRunning(session.metroPid),
-      healthy: session.port === null || (await metroHealthy(session.port)),
+      healthy: FRAMEWORK === "one"
+        ? oneInstallations.ready(session)
+        : session.port === null || (await metroHealthy(session.port)),
     })),
   );
 }
@@ -1090,6 +1095,9 @@ function reserveLane(
         409,
       );
     }
+    if (existing && FRAMEWORK === "one" && existing.environment !== input.environment) {
+      throw new HttpError("This One lane uses a different environment. Run simfleet lane down first.", 409);
+    }
     if (existing) return { session: existing, needsBoot: false, reused: true };
     const lanes = activeLanes();
     const devices = await laneDevices(input.platform);
@@ -1238,6 +1246,8 @@ async function laneConnection(session: FleetSession) {
   };
 }
 
+const serializeLaneAcquisition = createLaneAcquisitionQueue();
+
 function startLaneAcquireJob(input: AcquireInput): LaneAcquireJob {
   const job: LaneAcquireJob = {
     id: `acquire-${input.platform}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1250,7 +1260,7 @@ function startLaneAcquireJob(input: AcquireInput): LaneAcquireJob {
     }
   }
   laneAcquireJobs.set(job.id, job);
-  void acquireLane(input).then(
+  void serializeLaneAcquisition(input, () => acquireLane(input)).then(
     (result) => {
       job.status = "complete";
       job.result = result;
@@ -1424,6 +1434,9 @@ async function launchLane(id: string): Promise<Record<string, unknown>> {
   const session = loadState().sessions.find((candidate) => candidate.id === id);
   if (!session) throw missingLane(id);
   if (FRAMEWORK === "one") {
+    if (!oneInstallations.ready(session)) {
+      throw new HttpError("Run simfleet native ensure for this One lane before launching", 409);
+    }
     await launchEmbeddedApp(session.simulatorUdid, session.bundleId);
     return { launched: id, delivery: "embedded", platform: "ios" };
   }
@@ -1952,9 +1965,16 @@ const server = Bun.serve<ControlSocketData>({
           startedAt: new Date().toISOString(),
         };
         nativeEnsureJobs.set(id, job);
-        void ensureNativeShell(input.worktreePath, input.simulatorUdid, input.mode, {
-          force: input.force === true,
-        }).then(
+        const ensure = (options: Parameters<typeof ensureNativeShell>[3] = {}) =>
+          ensureNativeShell(job.worktreePath, job.simulatorUdid, job.mode, {
+            ...options,
+            force: input.force === true,
+          });
+        const installation = FRAMEWORK === "one"
+          ? oneInstallations.ensure(job, requestIdentity(request), ensure)
+          : ensure();
+        invalidateStatus();
+        void installation.then(
           (result) => {
             job.status = "complete";
             job.result = result;

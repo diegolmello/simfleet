@@ -1,4 +1,22 @@
 import type { DeviceHealthReport } from "./device-health";
+import type { LaneSlot } from "./lanes";
+
+type OwnedLaneSlot = LaneSlot & { owner: NonNullable<LaneSlot["owner"]> };
+
+export function createLaneAcquisitionQueue() {
+  const pendingBySlot = new Map<string, Promise<void>>();
+  return <Acquisition>(slot: OwnedLaneSlot, acquire: () => Promise<Acquisition>): Promise<Acquisition> => {
+    const { worktreePath, platform, owner } = slot;
+    const key = JSON.stringify([worktreePath, platform, owner.agent, owner.sessionId]);
+    const pending = pendingBySlot.get(key) ?? Promise.resolve();
+    const acquisition = pending.then(acquire);
+    const settled = acquisition.then(() => undefined, () => undefined);
+    pendingBySlot.set(key, settled);
+    return acquisition.finally(() => {
+      if (pendingBySlot.get(key) === settled) pendingBySlot.delete(key);
+    });
+  };
+}
 
 type LaneSession = { simulatorUdid: string };
 

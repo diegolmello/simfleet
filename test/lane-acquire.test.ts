@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { DeviceHealthReport } from "../src/device-health";
-import { acquireHealthyLane, UnhealthyLaneDeviceError, type LaneAcquireSteps } from "../src/lane-acquire";
+import { acquireHealthyLane, createLaneAcquisitionQueue, UnhealthyLaneDeviceError, type LaneAcquireSteps } from "../src/lane-acquire";
 
 class BootTimeout extends Error {}
 
@@ -111,5 +111,45 @@ describe("lane acquisition", () => {
     const fleet = fakeFleet({ pool: ["Pixel_API_36_Play", "Pixel_API_35"], bootTimesOut: ["Pixel_API_36_Play", "Pixel_API_35"] });
     await expect(acquireHealthyLane(fleet.steps)).rejects.toThrow("Every lane device is taken");
     expect([...fleet.marks.keys()].sort()).toEqual(["Pixel_API_35", "Pixel_API_36_Play"]);
+  });
+});
+
+describe("lane slot acquisition queue", () => {
+  const slot = {
+    worktreePath: "/worktree",
+    platform: "ios" as const,
+    owner: { agent: "codex", sessionId: "session" },
+  };
+
+  test.each([true, false])("a repeated lane up rechecks the slot after preparation (success=%p)", async (success) => {
+    const serialize = createLaneAcquisitionQueue();
+    const preparation = Promise.withResolvers<void>();
+    const checkingHealth = Promise.withResolvers<void>();
+    let reservation: string | undefined;
+    const first = serialize(slot, async () => {
+      reservation = "first device";
+      checkingHealth.resolve();
+      await preparation.promise;
+      if (!success) {
+        reservation = undefined;
+        throw new Error("device is unhealthy");
+      }
+      return reservation;
+    });
+    const firstOutcome = first.catch((error: unknown) => error);
+    await checkingHealth.promise;
+
+    let checkedSlot = false;
+    const second = serialize({ ...slot, owner: { ...slot.owner } }, async () => {
+      checkedSlot = true;
+      return reservation ?? "replacement device";
+    });
+
+    await serialize({ ...slot, owner: { ...slot.owner, sessionId: "elsewhere" } }, async () => {});
+    const checkedBeforePreparation = checkedSlot;
+    preparation.resolve();
+    expect(await firstOutcome).toEqual(success ? "first device" : new Error("device is unhealthy"));
+    expect(await second).toBe(success ? "first device" : "replacement device");
+    expect(checkedBeforePreparation).toBe(false);
   });
 });
