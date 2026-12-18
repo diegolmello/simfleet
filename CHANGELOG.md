@@ -53,6 +53,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A worktree's first native build no longer changes its own fingerprint. The fingerprint counts only
+  the files a dependency publishes (its `package.json` `files`), so binaries that install or pod
+  prepare scripts download into a package, such as `react-native-audio-api`'s xcframeworks, no longer
+  turn the next `native ensure` in that worktree into a rebuild.
+- A linked worktree without its own `.sim-fleet/project.json` reads its main checkout's copy for the
+  native fingerprint and cache. Before, it fell back to the generic `Sim Fleet` cache and the default
+  fingerprint inputs, so it never reused builds from the main checkout or the project's cache.
 - `lane down` stops the agent-device daemon that ran in the lane's state directory
   (`agent-device daemon stop --state-dir`) before it deletes that directory; before, the daemon kept
   running with no lane and no state directory. When the daemon cannot be stopped, the directory stays,

@@ -26,9 +26,34 @@ const MEMO_ENTRY_LIMIT = 100_000;
 const DEFAULT_EXPO_LOCAL_MODULES_DIRECTORY = "modules";
 const LOCAL_MODULE_MANIFESTS = ["expo-module.config.json", "package.json"];
 
-function readProjectConfig(projectRoot) {
+function mainCheckoutFor(projectRoot) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(projectRoot, PROJECT_CONFIG_FILE), "utf8"));
+    const commonDirectory = execFileSync(
+      "git",
+      ["-C", projectRoot, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }
+    ).trim();
+    return path.basename(commonDirectory) === ".git" ? path.dirname(commonDirectory) : null;
+  } catch {
+    return null;
+  }
+}
+
+// The project config is usually kept out of git, so a linked worktree reads
+// its main checkout's copy and shares that checkout's cache and inputs.
+function projectConfigPath(projectRoot) {
+  const own = path.join(projectRoot, PROJECT_CONFIG_FILE);
+  if (isFile(own)) return own;
+  const main = mainCheckoutFor(projectRoot);
+  const shared = main ? path.join(main, PROJECT_CONFIG_FILE) : null;
+  return shared && isFile(shared) ? shared : null;
+}
+
+function readProjectConfig(projectRoot) {
+  const configPath = projectConfigPath(projectRoot);
+  if (!configPath) return null;
+  try {
+    return JSON.parse(fs.readFileSync(configPath, "utf8"));
   } catch {
     return null;
   }
@@ -105,7 +130,13 @@ function nativeInputFiles(projectRoot, platform) {
     ...inputs.localNativeDirectories.flatMap((directory) => walkFiles(projectRoot, directory)),
     ...platformFiles(projectRoot, platform),
   ];
-  return [...new Set(candidates)].filter((relative) => isFile(path.join(projectRoot, relative))).sort();
+  return [...new Set(candidates)].filter((relative) => projectInputPath(projectRoot, relative) !== null).sort();
+}
+
+function projectInputPath(projectRoot, relative) {
+  if (relative === PROJECT_CONFIG_FILE) return projectConfigPath(projectRoot);
+  const absolute = path.join(projectRoot, relative);
+  return isFile(absolute) ? absolute : null;
 }
 
 function dependencyNames(projectRoot) {
@@ -113,6 +144,38 @@ function dependencyNames(projectRoot) {
   return [
     ...new Set([...Object.keys(manifest.dependencies || {}), ...Object.keys(manifest.devDependencies || {})]),
   ];
+}
+
+function matchesFilesPattern(relative, pattern) {
+  const normalized = pattern.replace(/^\.?\//, "").replace(/\/+$/, "");
+  return (
+    relative === normalized ||
+    relative.startsWith(`${normalized}/`) ||
+    path.matchesGlob(relative, normalized) ||
+    path.matchesGlob(relative, `${normalized}/**`)
+  );
+}
+
+// Install and pod prepare scripts download binaries into a package during the
+// first build; the lockfile already pins them, so only published files count.
+function publishedFileFilter(packageRoot) {
+  const isInstalledPackage = packageRoot.split(path.sep).includes("node_modules");
+  let files;
+  try {
+    files = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8")).files;
+  } catch {
+    files = undefined;
+  }
+  if (!isInstalledPackage || !Array.isArray(files)) return () => true;
+  return (relative) => {
+    const posixRelative = relative.split(path.sep).join("/");
+    let published = false;
+    for (const pattern of files) {
+      const excluded = pattern.startsWith("!");
+      if (matchesFilesPattern(posixRelative, excluded ? pattern.slice(1) : pattern)) published = !excluded;
+    }
+    return published;
+  };
 }
 
 function dependencyNativeFiles(projectRoot, name) {
@@ -124,8 +187,9 @@ function dependencyNativeFiles(projectRoot, name) {
       name === "react-native"
         ? [...DEPENDENCY_NATIVE_DIRECTORIES, ...REACT_NATIVE_NATIVE_DIRECTORIES]
         : DEPENDENCY_NATIVE_DIRECTORIES;
+    const isPublished = publishedFileFilter(packageRoot);
     return [...podspecs, ...directories.flatMap((directory) => walkFiles(packageRoot, directory))]
-      .filter((relative) => !JAVASCRIPT_EXTENSIONS.has(path.extname(relative)))
+      .filter((relative) => !JAVASCRIPT_EXTENSIONS.has(path.extname(relative)) && isPublished(relative))
       .map((relative) => ({
         key: path.join("node_modules", name, relative),
         absolute: path.join(packageRoot, relative),
@@ -202,7 +266,7 @@ function nativeInputEntries(projectRoot, platform) {
   ];
   const projectEntries = projectFiles.map((relative) => ({
     key: relative,
-    absolute: path.join(projectRoot, relative),
+    absolute: projectInputPath(projectRoot, relative),
   }));
   const dependencyEntries = dependencyNames(projectRoot).flatMap((name) =>
     dependencyNativeFiles(projectRoot, name)
@@ -260,8 +324,7 @@ function contentHasher(memoPath) {
   };
 }
 
-function reducedInputContents(projectRoot, relative) {
-  const absolute = path.join(projectRoot, relative);
+function reducedInputContents(relative, absolute) {
   if (relative === PROJECT_CONFIG_FILE) {
     // Only the native identity contract shapes the binary; orchestration
     // settings (ports, Metro env, worktree overlay) must not bust the cache.
@@ -298,7 +361,7 @@ function calculateNativeFingerprint({ projectRoot, platform, runOptions = {}, me
   const contents = contentHasher(memoPath);
   hash.update(`sim-fleet-native-v2\0${platform}\0${configuration}\0${process.arch}\0${xcodeIdentity(runOptions.developerDirectory)}\0`);
   for (const { key, absolute } of nativeInputEntries(projectRoot, platform)) {
-    const reduced = reducedInputContents(projectRoot, key);
+    const reduced = reducedInputContents(key, absolute);
     hash.update(key);
     hash.update("\0");
     hash.update(reduced ? sha256(reduced) : contents.hash(absolute));

@@ -452,6 +452,66 @@ describe("native fingerprint inputs", () => {
     expect(afterNative).not.toBe(before);
   });
 
+  test("files a dependency adds after install, outside its published files, leave the fingerprint alone", async () => {
+    const root = project({ "react-native-audio-api": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const packageRoot = "node_modules/react-native-audio-api";
+    writeFile(
+      root,
+      `${packageRoot}/package.json`,
+      JSON.stringify({
+        name: "react-native-audio-api",
+        files: ["ios", "common/", "!common/external/xcframeworks"],
+      }),
+    );
+    writeFile(root, `${packageRoot}/ios/AudioAPI.mm`, "@implementation AudioAPI @end\n");
+    writeFile(root, `${packageRoot}/common/cpp/Audio.cpp`, "int audio = 1;\n");
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, `${packageRoot}/common/external/xcframeworks/libogg.xcframework/Info.plist`, "<plist/>\n");
+    const afterDownload = await fingerprint(root, cache);
+    writeFile(root, `${packageRoot}/common/cpp/Audio.cpp`, "int audio = 2;\n");
+    const afterPublishedEdit = await fingerprint(root, cache);
+
+    expect(afterDownload).toBe(before);
+    expect(afterPublishedEdit).not.toBe(before);
+  });
+
+  test("a linked worktree without its own project config uses the main checkout's", async () => {
+    const main = project();
+    writeFile(main, "sdk/Native.m", "@implementation Native @end\n");
+    commitAll(main);
+    writeFile(main, ".git/info/exclude", ".sim-fleet/\n");
+    writeFile(
+      main,
+      ".sim-fleet/project.json",
+      JSON.stringify({ projectName: "fixture-app", nativeFingerprint: { localNativeDirectories: ["sdk"] } }),
+    );
+    const worktree = path.join(temporaryDirectory("fleet-fingerprint-worktree-"), "feature");
+    execFileSync("git", ["-C", main, "worktree", "add", "-q", "--detach", worktree]);
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const context = (projectRoot: string) => ({
+      platform: "ios",
+      projectRoot,
+      runOptions: { configuration: "Debug" },
+      fingerprintHash: "same",
+    });
+
+    const mainFingerprint = await fingerprint(main, cache);
+    const worktreeFingerprint = await fingerprint(worktree, cache);
+    writeFile(worktree, "sdk/Native.m", "@implementation Native - (void)edit {} @end\n");
+    const afterDeclaredInputEdit = await fingerprint(worktree, cache);
+
+    expect(worktreeFingerprint).toBe(mainFingerprint);
+    expect(afterDeclaredInputEdit).not.toBe(worktreeFingerprint);
+    expect(provider._testing.entryDirectory(context(worktree), {} as CacheOptions)).toBe(
+      provider._testing.entryDirectory(context(main), {} as CacheOptions),
+    );
+    expect(provider._testing.entryDirectory(context(main), {} as CacheOptions)).toContain(
+      `${path.sep}fixture-app Sim Fleet${path.sep}`,
+    );
+  });
+
   test("identical projects with different mtimes share one fingerprint", async () => {
     const cache = temporaryDirectory("fleet-fingerprint-cache-");
     const copies = [project({ "react-native-camera": "1.0.0" }), project({ "react-native-camera": "1.0.0" })];
