@@ -56,7 +56,7 @@ export type StockKeepers = {
 
 export function stockKeepReason(device: { id: string; name: string }, keepers: StockKeepers): string | null {
   if (keepers.stockPoolNames.has(device.name)) return "in a stock or tablet lane pool";
-  if (keepers.stockLaneDeviceIds.has(device.id)) return "held by a stock lane";
+  if (keepers.stockLaneDeviceIds.has(device.id)) return "held by a stock or tablet lane";
   if (keepers.optedOutDeviceIds.has(device.id)) return "restored or booted stock on request, until slimmed again";
   return null;
 }
