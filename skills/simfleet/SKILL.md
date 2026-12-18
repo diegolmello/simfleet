@@ -134,8 +134,12 @@ Keychain, contacts, widgets, Siri; on Android camera, TalkBack/TTS, calendar), a
 iPad or Android tablet (always stock). Slim, stock, and tablet devices are separate pools listed in
 `.sim-fleet/project.json` (`lanes.iosSimulators`, `iosStockSimulators`, `iosTabletSimulators`,
 `androidAvds`, `androidStockAvds`, `androidTabletAvds`); a lane never converts one into another, and an
-explicit `deviceId` must be in the pool for the flags you pass. If a feature fails only on a slim
-device, re-check on a `--stock` lane before calling it an app bug.
+explicit `deviceId` must be in the pool for the flags you pass. The server re-reads these pools on
+every `lane up`, so a device added to the main checkout's project.json counts at once, with no
+server restart; one removed while a lane holds it stays with that lane until `lane down`. Add only
+devices you can lose: once a pool names a device, the fleet shuts it down when it sits idle with no
+lane or claim, and on iOS that covers every simulator with that name. If a feature fails only on a
+slim device, re-check on a `--stock` lane before calling it an app bug.
 
 Add `--env KEY=VALUE` (repeatable) when the JS bundle needs a build-time variable on this lane only,
 such as an e2e lane: `eval "$(simfleet lane up ios --env RUNNING_E2E_TESTS=true --export)"`. The
