@@ -3,7 +3,7 @@ import { get } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { sameAgent, type AgentIdentity } from "./identity";
-import type { LaneConnection, ListedLane } from "./lane-env";
+import { listedLaneIsActive, type LaneConnection, type ListedLane } from "./lane-env";
 import type { DevicePlatform } from "./state";
 
 type DeviceConnection = { laneId: string; target: string; stateDirectory: string };
@@ -82,7 +82,7 @@ export async function resolveOwnedLaneDevice(
   const matches = listing.lanes.filter((lane) =>
     lane?.worktreePath === cwd &&
     (lane.platform ?? "ios") === platform &&
-    (lane.mode === "release" || (lane.mode === "debug" && lane.processRunning === true)) &&
+    listedLaneIsActive(lane) &&
     lane.owner && sameAgent(lane.owner, caller),
   );
   if (matches.length !== 1) {

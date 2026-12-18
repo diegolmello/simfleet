@@ -1,4 +1,16 @@
 import type { DeviceHealthReport } from "./device-health";
+import { createKeyedQueue } from "./keyed-queue";
+import type { LaneSlot } from "./lanes";
+
+type OwnedLaneSlot = LaneSlot & { owner: NonNullable<LaneSlot["owner"]> };
+
+export function createLaneAcquisitionQueue() {
+  const serialize = createKeyedQueue();
+  return <Acquisition>(slot: OwnedLaneSlot, acquire: () => Promise<Acquisition>): Promise<Acquisition> => {
+    const { worktreePath, platform, owner } = slot;
+    return serialize(JSON.stringify([worktreePath, platform, owner.agent, owner.sessionId]), acquire);
+  };
+}
 
 type LaneSession = { simulatorUdid: string };
 
@@ -13,6 +25,7 @@ export type LaneAcquireSteps<Session extends LaneSession> = {
   reserve: () => Promise<ReservedLane<Session>>;
   boot: (session: Session) => Promise<void>;
   release: (session: Session) => Promise<unknown>;
+  finishPreparation: (session: Session) => void;
   checkHealth: (session: Session) => Promise<DeviceHealthReport>;
   recordHealth: (deviceId: string, causes: string[]) => void;
   recordBootTimeout: (deviceId: string, cause: string) => void;
@@ -47,23 +60,31 @@ export async function acquireHealthyLane<Session extends LaneSession>(
     const reserved = await steps.reserve();
     const { session } = reserved;
     const deviceId = session.simulatorUdid;
-    if (reserved.needsBoot) {
-      try {
-        await steps.boot(session);
-      } catch (error) {
-        await steps.release(session).catch(() => undefined);
-        if (!steps.isBootTimeout(error)) throw error;
-        const cause = error instanceof Error ? error.message : String(error);
-        steps.recordBootTimeout(deviceId, cause);
-        skipUnhealthy(deviceId, [cause]);
-        continue;
+    const release = () => {
+      steps.finishPreparation(session);
+      return steps.release(session).catch(() => undefined);
+    };
+    try {
+      if (reserved.needsBoot) {
+        try {
+          await steps.boot(session);
+        } catch (error) {
+          await release();
+          if (!steps.isBootTimeout(error)) throw error;
+          const cause = error instanceof Error ? error.message : String(error);
+          steps.recordBootTimeout(deviceId, cause);
+          skipUnhealthy(deviceId, [cause]);
+          continue;
+        }
       }
+      if (reserved.reused) return { reserved, health: null, skippedUnhealthy };
+      const health = await steps.checkHealth(session);
+      steps.recordHealth(deviceId, health.causes);
+      if (health.healthy) return { reserved, health, skippedUnhealthy };
+      await release();
+      skipUnhealthy(deviceId, health.causes);
+    } finally {
+      steps.finishPreparation(session);
     }
-    if (reserved.reused) return { reserved, health: null, skippedUnhealthy };
-    const health = await steps.checkHealth(session);
-    steps.recordHealth(deviceId, health.causes);
-    if (health.healthy) return { reserved, health, skippedUnhealthy };
-    await steps.release(session).catch(() => undefined);
-    skipUnhealthy(deviceId, health.causes);
   }
 }

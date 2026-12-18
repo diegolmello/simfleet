@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { DeviceHealthReport } from "../src/device-health";
-import { acquireHealthyLane, UnhealthyLaneDeviceError, type LaneAcquireSteps } from "../src/lane-acquire";
+import { acquireHealthyLane, createLaneAcquisitionQueue, UnhealthyLaneDeviceError, type LaneAcquireSteps } from "../src/lane-acquire";
 
 class BootTimeout extends Error {}
 
@@ -24,15 +24,18 @@ function fakeFleet(options: {
   bootFails?: string[];
   unhealthyCauses?: Record<string, string[]>;
   explicitDevice?: boolean;
+  recordHealthFails?: boolean;
 }) {
   const marks = new Map<string, { kind: string; causes: string[] }>();
   const running = new Set<string>();
   const released: string[] = [];
+  const preparing = new Set<string>();
   const steps: LaneAcquireSteps<Session> = {
     explicitDevice: Boolean(options.explicitDevice),
     reserve: async () => {
       const deviceId = options.pool.find((candidate) => !marks.has(candidate) && !running.has(candidate));
       if (!deviceId) throw new Error("Every lane device is taken");
+      preparing.add(deviceId);
       return { session: { simulatorUdid: deviceId }, needsBoot: true, reused: false };
     },
     boot: async ({ simulatorUdid }) => {
@@ -43,19 +46,22 @@ function fakeFleet(options: {
       if (options.bootFails?.includes(simulatorUdid)) throw new Error("avdslim start failed");
     },
     release: async ({ simulatorUdid }) => {
+      if (preparing.has(simulatorUdid)) throw new Error("released while still preparing");
       running.delete(simulatorUdid);
       released.push(simulatorUdid);
     },
     checkHealth: async ({ simulatorUdid }) =>
       healthReport(simulatorUdid, options.unhealthyCauses?.[simulatorUdid]),
+    finishPreparation: ({ simulatorUdid }) => preparing.delete(simulatorUdid),
     recordHealth: (deviceId, causes) => {
+      if (options.recordHealthFails) throw new Error("disk full");
       if (causes.length) marks.set(deviceId, { kind: "health-check", causes });
       else marks.delete(deviceId);
     },
     recordBootTimeout: (deviceId, cause) => marks.set(deviceId, { kind: "boot-timeout", causes: [cause] }),
     isBootTimeout: (error) => error instanceof BootTimeout,
   };
-  return { steps, marks, running, released };
+  return { steps, marks, running, released, preparing };
 }
 
 describe("lane acquisition", () => {
@@ -107,9 +113,60 @@ describe("lane acquisition", () => {
     expect(fleet.marks.get("Pixel_API_35")).toEqual({ kind: "health-check", causes: ["network"] });
   });
 
+  test("every reserved device finishes preparing, whether it is handed out, released or the acquisition throws", async () => {
+    const handedOut = fakeFleet({ pool: ["Pixel_API_35", "Pixel_API_34"], bootTimesOut: ["Pixel_API_35"] });
+    await acquireHealthyLane(handedOut.steps);
+    expect(handedOut.released).toEqual(["Pixel_API_35"]);
+    expect(handedOut.preparing.size).toBe(0);
+
+    const throwing = fakeFleet({ pool: ["Pixel_API_35"], recordHealthFails: true });
+    await expect(acquireHealthyLane(throwing.steps)).rejects.toThrow("disk full");
+    expect(throwing.preparing.size).toBe(0);
+  });
+
   test("when every device times out, the pool reports itself full", async () => {
     const fleet = fakeFleet({ pool: ["Pixel_API_36_Play", "Pixel_API_35"], bootTimesOut: ["Pixel_API_36_Play", "Pixel_API_35"] });
     await expect(acquireHealthyLane(fleet.steps)).rejects.toThrow("Every lane device is taken");
     expect([...fleet.marks.keys()].sort()).toEqual(["Pixel_API_35", "Pixel_API_36_Play"]);
+  });
+});
+
+describe("lane slot acquisition queue", () => {
+  const slot = {
+    worktreePath: "/worktree",
+    platform: "ios" as const,
+    owner: { agent: "codex", sessionId: "session" },
+  };
+
+  test.each([true, false])("a repeated lane up rechecks the slot after preparation (success=%p)", async (success) => {
+    const serialize = createLaneAcquisitionQueue();
+    const preparation = Promise.withResolvers<void>();
+    const checkingHealth = Promise.withResolvers<void>();
+    let reservation: string | undefined;
+    const first = serialize(slot, async () => {
+      reservation = "first device";
+      checkingHealth.resolve();
+      await preparation.promise;
+      if (!success) {
+        reservation = undefined;
+        throw new Error("device is unhealthy");
+      }
+      return reservation;
+    });
+    const firstOutcome = first.catch((error: unknown) => error);
+    await checkingHealth.promise;
+
+    let checkedSlot = false;
+    const second = serialize({ ...slot, owner: { ...slot.owner } }, async () => {
+      checkedSlot = true;
+      return reservation ?? "replacement device";
+    });
+
+    await serialize({ ...slot, owner: { ...slot.owner, sessionId: "elsewhere" } }, async () => {});
+    const checkedBeforePreparation = checkedSlot;
+    preparation.resolve();
+    expect(await firstOutcome).toEqual(success ? "first device" : new Error("device is unhealthy"));
+    expect(await second).toBe(success ? "first device" : "replacement device");
+    expect(checkedBeforePreparation).toBe(false);
   });
 });
