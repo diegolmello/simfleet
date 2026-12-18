@@ -111,7 +111,7 @@ function usage(): never {
   simfleet sim open-url <udid> <url>
   simfleet sim shake <udid>
   simfleet lane up [ios|android] [environment] [--device <id>] [--stock] [--tablet] [--wait <seconds>] [--export]
-                                      lease a free pool device + Metro port for this worktree and session;
+                                      lease a free pool device and a Metro port when needed;
                                       a subagent sets SIMFLEET_SUBAGENT=<name> to get a lane of its own;
                                       checks the device and repairs what the last session left (lock screen,
                                       RTL, font scale, locale, network, app data); skips a device it cannot
@@ -136,7 +136,7 @@ function usage(): never {
                                       device it booted); a subagent stops only its own
   simfleet lane list
   simfleet lane launch [laneId] [--wait] [--timeout <seconds>] [--platform ios|android]
-                                      (re)start the app on the lane's Metro; --wait blocks until the JS bundle loads
+                                      (re)start the app; --wait also waits for the bundle on Metro lanes
   simfleet lane wait [laneId] [--timeout <seconds>] [--platform ios|android]
                                       block until the app finished loading the JS bundle since its latest launch
                                       (default timeout ${DEFAULT_BUNDLE_TIMEOUT_SECONDS}s)

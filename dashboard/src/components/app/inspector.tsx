@@ -329,7 +329,7 @@ function LanePanel({ device, onLog, onStop }: { device: Device; onLog: () => voi
           <span className="font-mono">{lane.bundleId}</span>
         </Row>
         <Row label="Metro">
-          <span className="tabular">{lane.mode === "release" ? "embedded bundle" : `port ${lane.port} · pid ${lane.metroPid ?? "—"}`}</span>
+          <span className="tabular">{lane.port === null ? "embedded bundle" : `port ${lane.port} · pid ${lane.metroPid ?? "—"}`}</span>
         </Row>
       </dl>
       <div className="flex flex-wrap gap-1.5">
@@ -337,7 +337,7 @@ function LanePanel({ device, onLog, onStop }: { device: Device; onLog: () => voi
           size="sm"
           className="press"
           disabled={!device.live || !lane.healthy || launching}
-          title={!device.live ? "Boot the device first" : !lane.healthy ? "Metro is not ready yet" : lane.mode === "release" ? "Install the cached shell with this lane's embedded JS" : "Launch the app against this lane's Metro"}
+          title={!device.live ? "Boot the device first" : !lane.healthy ? "Metro is not ready yet" : lane.port === null ? "Launch the app with its embedded JS" : "Launch the app against this lane's Metro"}
           onClick={() => {
             setLaunching(true);
             void launchLane(lane, device.name).finally(() => setLaunching(false));

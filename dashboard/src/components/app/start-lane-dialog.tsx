@@ -22,7 +22,7 @@ export function StartLaneDialog() {
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Start a lane</DialogTitle>
-          <DialogDescription>One worktree, one device, one leased Metro port.</DialogDescription>
+          <DialogDescription>Pair a worktree with a device.</DialogDescription>
         </DialogHeader>
         {/* The form mounts fresh on each open, so its defaults come from the current status. */}
         {status ? (
@@ -57,6 +57,8 @@ function LaneForm({
   const [device, setDevice] = useState(initialDeviceId ?? "");
   const [environment, setEnvironment] = useState(environments[0] ?? "");
   const [mode, setMode] = useState<"debug" | "release">("debug");
+  const one = status.config.framework === "one";
+  const usesMetro = !one && mode === "debug";
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -73,14 +75,14 @@ function LaneForm({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
-    if (!worktree || !device || !environment) {
+    if (!worktree || !device || !environment || (one && androidSelected)) {
       setError("Choose a worktree, a device and an environment.");
       return;
     }
     setSubmitting(true);
     try {
       await api.startLane({ worktreePath: worktree, simulatorUdid: device, environment, mode });
-      toast.success(mode === "debug" ? `Metro lane started for ${shortPath(worktree)}` : `Release lane created for ${shortPath(worktree)}`);
+      toast.success(`Lane created for ${shortPath(worktree)}`);
       onClose();
       void refresh();
     } catch (err) {
@@ -97,7 +99,7 @@ function LaneForm({
   const triggerClass = "w-full *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate";
 
   return (
-    <form onSubmit={submit} className="space-y-3" aria-describedby={variant ? ids.hint : undefined}>
+    <form onSubmit={submit} className="min-w-0 space-y-3" aria-describedby={variant ? ids.hint : undefined}>
       <Field id={ids.worktree} label="Worktree">
         <Select value={worktree} onValueChange={setWorktree}>
           <SelectTrigger id={ids.worktree} className={triggerClass}>
@@ -120,7 +122,7 @@ function LaneForm({
       <Field id={ids.device} label="Device">
         <Select value={device} onValueChange={chooseDevice}>
           <SelectTrigger id={ids.device} className={triggerClass}>
-            <SelectValue placeholder="Choose a simulator or emulator" />
+            <SelectValue placeholder={one ? "Choose a simulator" : "Choose a simulator or emulator"} />
           </SelectTrigger>
           <SelectContent>
             <SelectGroup>
@@ -131,7 +133,7 @@ function LaneForm({
                 </SelectItem>
               ))}
             </SelectGroup>
-            <SelectGroup>
+            {!one && <SelectGroup>
               <SelectLabel>Android emulators</SelectLabel>
               {android.length === 0 ? <p className="px-2 py-1 text-xs text-muted-foreground">No AVDs installed</p> : null}
               {android.map((candidate) => (
@@ -139,7 +141,7 @@ function LaneForm({
                   {deviceLabel(candidate)}
                 </SelectItem>
               ))}
-            </SelectGroup>
+            </SelectGroup>}
           </SelectContent>
         </Select>
       </Field>
@@ -182,7 +184,7 @@ function LaneForm({
       {variant ? (
         <p id={ids.hint} className="text-xs text-muted-foreground">
           {variant.appName} · <span className="font-mono">{variant.bundleId}</span>
-          {mode === "debug" ? (
+          {usesMetro ? (
             <>
               {" "}· Metro ports{" "}
               <span className="tabular">
@@ -206,7 +208,7 @@ function LaneForm({
           Cancel
         </Button>
         <Button type="submit" className="press" disabled={submitting}>
-          {submitting ? "Starting…" : mode === "debug" ? "Start Metro" : "Create lane"}
+          {submitting ? "Starting…" : usesMetro ? "Start Metro" : "Create lane"}
         </Button>
       </DialogFooter>
     </form>

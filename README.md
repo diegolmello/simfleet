@@ -308,6 +308,29 @@ worktrees to their main checkout (override with `SIM_FLEET_PROJECT_ROOT`).
 }
 ```
 
+### One iOS projects
+
+One builds a simulator app with embedded code. In the project config above, set
+`framework` to `one`, and set both `nativeShells` entries with an empty `scheme`:
+
+```json
+{
+  "framework": "one",
+  "nativeShells": {
+    "debug": { "appName": "My App", "bundleId": "com.example.app", "scheme": "" },
+    "release": { "appName": "My App", "bundleId": "com.example.app", "scheme": "" }
+  }
+}
+```
+
+`appName` identifies the `.app` directory under `.one/native/ios-simulator`. Keep the required
+`environments` port ranges in the config. One has no Metro, so those ranges are unused.
+Start an iOS lane with `simfleet lane up ios`, then run
+`simfleet native ensure <worktreePath> <udid> debug`. One always rebuilds with
+`bun run build:ios` and installs the app. Run
+`simfleet lane launch --wait` to wait for `simctl launch` to succeed. This is an iOS-only flow
+and does not start Metro or wait for a JavaScript bundle.
+
 Only `projectName`, `nativeAuth`, and `nativeShells` feed the native fingerprint, so changing ports,
 Metro env, or worktree settings never invalidates cached builds.
 

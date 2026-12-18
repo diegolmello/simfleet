@@ -185,6 +185,14 @@ the Metro bundling error, "Metro exited", or a timeout.
 - iOS: Expo projects are prebuilt first; `framework: "react-native"` projects build the checked-in
   `ios/` as is, run CocoaPods only when `Pods/Manifest.lock` differs from `Podfile.lock`, and use the
   scheme named after the app project (override with `nativeShells.<mode>.xcodeScheme`).
+- One iOS projects set `framework: "one"` and configure both `nativeShells` modes with an empty
+  `scheme`, an `appName` matching `.one/native/ios-simulator/<appName>.app`, and the app's
+  `bundleId`. Keep the required environment `portRange` entries, which One does not use. Start the
+  simulator with `simfleet lane up ios`, then run
+  `simfleet native ensure <worktreePath> <udid> debug`. This always rebuilds with
+  `bun run build:ios` and installs the app with its embedded code. `simfleet lane launch --wait`
+  waits only for `simctl launch` to succeed. One has no Metro or JavaScript bundle wait, and this
+  flow supports iOS only.
 - Android (`framework: "react-native"` only): `:app:assemble<Mode>` for the host ABI; a differently
   signed copy already on the device is uninstalled, then replaced.
 - Never start Metro yourself; the lane's Metro is the only one this worktree should use.

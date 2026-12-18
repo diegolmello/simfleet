@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   FLEET_CONFIG,
+  FRAMEWORK,
   PROJECT_CONFIG,
   PROJECT_ROOT,
   VARIANTS,
@@ -104,6 +105,7 @@ import {
 } from "./device-health";
 import {
   createRebundledRelease,
+  launchEmbeddedApp,
   ensureNativeShell,
   nativeBuildPlan,
   nativeIdentifierFor,
@@ -348,7 +350,7 @@ function sessionId(branch: string, simulatorUdid: string): string {
 
 function sessionIsActive(session: FleetSession): boolean {
   return (
-    session.mode === "release" || (session.metroPid !== null && isProcessRunning(session.metroPid))
+    session.port === null || (session.metroPid !== null && isProcessRunning(session.metroPid))
   );
 }
 
@@ -395,6 +397,17 @@ async function agentsPayload() {
   return { sessions: agentSessions, devices };
 }
 
+function listedSessions(sessions: FleetSession[]) {
+  return Promise.all(
+    sessions.map(async (session) => ({
+      ...session,
+      platform: sessionPlatform(session),
+      processRunning: session.metroPid !== null && isProcessRunning(session.metroPid),
+      healthy: session.port === null || (await metroHealthy(session.port)),
+    })),
+  );
+}
+
 async function statusPayload() {
   const processes = await getProcesses();
   const [memory, worktrees, simulators, metroListeners, topProcesses, emulators, androidToolchain] =
@@ -424,23 +437,14 @@ async function statusPayload() {
   );
   const agentSessions = getAgentSessions();
   const deviceAgents = agentsByDevice(simulators, emulators, state.sessions, agentSessions);
-  const sessions = await Promise.all(
-    state.sessions.map(async (session) => ({
-      ...session,
-      platform: sessionPlatform(session),
-      processRunning: session.metroPid !== null && isProcessRunning(session.metroPid),
-      healthy:
-        session.mode === "release"
-          ? true
-          : session.port !== null && (await metroHealthy(session.port)),
-    })),
-  );
+  const sessions = await listedSessions(state.sessions);
   return {
     generatedAt: new Date().toISOString(),
     repoRoot,
     projectName: PROJECT_CONFIG.projectName,
     dashboardBuild: dashboardBuild(),
     config: {
+      framework: FRAMEWORK,
       variants: VARIANTS,
       nativeAuth: PROJECT_CONFIG.nativeAuth ?? null,
       appProcessNames: PROJECT_CONFIG.appProcessNames || [],
@@ -716,8 +720,19 @@ function replacesBootedLane(sessions: FleetSession[], input: LaneInput): boolean
   );
 }
 
+function usesMetro(mode: string): boolean {
+  return FRAMEWORK !== "one" && mode === "debug";
+}
+
+function assertLanePlatform(platform: DevicePlatform): void {
+  if (FRAMEWORK === "one" && platform !== "ios") {
+    throw new HttpError("One lanes support iOS simulators only", 400);
+  }
+}
+
 async function createLane(input: LaneInput): Promise<FleetSession> {
   const { platform } = input;
+  assertLanePlatform(platform);
   if (platform === "android" && input.mode === "release") {
     throw new HttpError(
       "Android release lanes are not supported yet; start a debug lane on the emulator instead",
@@ -746,10 +761,10 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
   assertDeviceFree(input.simulatorUdid, input.owner);
   const variant = getVariant(input.environment, input.mode);
   let port: number | null = null;
-  if (input.mode === "release" && input.preferredPort !== undefined) {
-    throw new HttpError("release lanes embed their JS bundle and do not lease a Metro port", 400);
+  if (!usesMetro(input.mode) && input.preferredPort !== undefined) {
+    throw new HttpError("Embedded lanes do not lease a Metro port", 400);
   }
-  if (input.mode === "debug" && input.preferredPort !== undefined) {
+  if (input.preferredPort !== undefined) {
     if (!Number.isInteger(input.preferredPort)) {
       throw new HttpError("preferredPort must be an integer", 400);
     }
@@ -764,7 +779,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
     ) {
       throw new HttpError(`Metro port ${port} is already in use`, 409);
     }
-  } else if (input.mode === "debug") {
+  } else if (usesMetro(input.mode)) {
     port = await allocatePort(input.environment, input.mode, currentState.sessions);
   }
   const id = sessionId(worktree.branch, input.simulatorUdid);
@@ -789,12 +804,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
     ...(input.tablet ? { tablet: true } : {}),
   };
   const session: FleetSession =
-    input.mode === "debug"
-      ? {
-          ...base,
-          metroPid: startMetro({ ...base, port: port as number }),
-        }
-      : base;
+    port === null ? base : { ...base, metroPid: startMetro({ ...base, port }) };
   updateState((state) => {
     state.sessions = state.sessions.filter(
       (existing) =>
@@ -941,7 +951,7 @@ async function switchLane(
     );
     if (refusal) throw new HttpError(refusal, caller ? 409 : 400);
     if (session.mode !== "debug" || session.port === null) {
-      throw new HttpError("Only debug lanes serve Metro; release lanes embed their JS bundle", 409);
+      throw new HttpError("Switching worktrees requires a Metro lane", 409);
     }
     const worktree = (await getWorktrees(repoRoot)).find(
       (candidate) => candidate.path === worktreePath,
@@ -1055,6 +1065,7 @@ function reserveLane(
   input: AcquireInput,
 ): Promise<{ session: FleetSession; needsBoot: boolean; reused: boolean }> {
   return serializeSessionMutation(async () => {
+    assertLanePlatform(input.platform);
     const slot: LaneSlot = {
       worktreePath: input.worktreePath,
       platform: input.platform,
@@ -1193,8 +1204,7 @@ async function finishLane(
 ): Promise<Record<string, unknown>> {
   const { session } = reserved;
   const stock = Boolean(session.stock);
-  const metroReady = await waitForMetro(session, 120_000);
-  if (!metroReady) {
+  if (session.port !== null && !(await waitForMetro(session, 120_000))) {
     await stopLane(session, "start-failed").catch(() => undefined);
     throw new Error(`Metro did not become ready on port ${session.port}; see ${session.logPath}`);
   }
@@ -1224,7 +1234,7 @@ async function laneConnection(session: FleetSession) {
     deviceId: session.simulatorUdid,
     ...(platform === "android" ? { serial } : {}),
     port: session.port,
-    metroUrl: `http://${FLEET_CONFIG.host}:${session.port}`,
+    metroUrl: session.port === null ? null : `http://${FLEET_CONFIG.host}:${session.port}`,
   };
 }
 
@@ -1413,6 +1423,10 @@ async function waitForMetro(session: FleetSession, timeoutMs = 15_000): Promise<
 async function launchLane(id: string): Promise<Record<string, unknown>> {
   const session = loadState().sessions.find((candidate) => candidate.id === id);
   if (!session) throw missingLane(id);
+  if (FRAMEWORK === "one") {
+    await launchEmbeddedApp(session.simulatorUdid, session.bundleId);
+    return { launched: id, delivery: "embedded", platform: "ios" };
+  }
   if (session.mode === "debug" && !(await waitForMetro(session))) {
     throw new HttpError(`Metro on port ${session.port} is not ready yet`, 409);
   }
@@ -1435,7 +1449,7 @@ async function launchLane(id: string): Promise<Record<string, unknown>> {
 
 function laneBundleStatus(session: FleetSession): ReturnType<typeof bundleStatus> {
   if (session.mode === "release" || session.metroPid === null) {
-    throw new HttpError("Release lanes embed their JS bundle; there is no Metro bundle to wait for", 409);
+    throw new HttpError("This lane has no Metro bundle to wait for", 409);
   }
   if (!isProcessRunning(session.metroPid)) {
     return { state: "failed", error: `Metro on port ${session.port} exited; see ${session.logPath}` };
@@ -1482,6 +1496,7 @@ function laneDeepLink(session: FleetSession, input: Record<string, unknown>): st
   const requested = input.url.trim();
   if (/^[a-z][a-z0-9+.-]*:/i.test(requested)) return requested;
   const scheme = getVariant(session.environment, session.mode).scheme;
+  if (!scheme) throw new HttpError("This lane has no URL scheme. Provide an absolute URL.", 400);
   return `${scheme}://${requested.replace(/^\/+/, "")}`;
 }
 
@@ -1695,7 +1710,7 @@ async function portPayload() {
       variants.push({
         environment,
         mode,
-        range: mode === "debug" ? variant.portRange : null,
+        range: usesMetro(mode) ? variant.portRange : null,
         leasedPorts: state.sessions
           .filter(
             (session) =>
@@ -1724,7 +1739,7 @@ async function portPayload() {
             simulatorUdid: session.simulatorUdid,
           })),
         nextAvailablePort:
-          mode === "debug"
+          usesMetro(mode)
             ? await allocatePort(
                 environment as Parameters<typeof allocatePort>[0],
                 mode as Parameters<typeof allocatePort>[1],
@@ -2116,8 +2131,7 @@ const server = Bun.serve<ControlSocketData>({
         return errorResponse("Method not allowed", 405);
       }
       if (request.method === "GET" && url.pathname === "/api/v1/lanes") {
-        const status = await readStatusPayload();
-        return json({ lanes: status.sessions });
+        return json({ lanes: await listedSessions(loadState().sessions) });
       }
       const screenshotMatch = url.pathname.match(
         /^\/api(?:\/v1)?\/simulators\/([A-F0-9-]+)\/screenshot$/i,

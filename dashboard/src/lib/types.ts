@@ -137,6 +137,7 @@ export type Status = {
   projectName: string;
   dashboardBuild?: string;
   config: {
+    framework?: string;
     variants: Record<string, Record<string, Variant>>;
     nativeAuth: unknown;
     appProcessNames: string[];

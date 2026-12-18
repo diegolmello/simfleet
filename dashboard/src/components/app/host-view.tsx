@@ -117,7 +117,7 @@ export function HostView() {
                       className="press rounded-sm bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/15 focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none"
                       onClick={() => navigate({ view: "devices", focusedId: lane.simulatorUdid })}
                     >
-                      lane {lane.mode === "release" ? "embedded" : `:${lane.port}`}
+                      lane {lane.port === null ? "embedded" : `:${lane.port}`}
                     </button>
                   ) : null}
                 </li>
