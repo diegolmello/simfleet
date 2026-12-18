@@ -53,19 +53,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- A worktree's first native build no longer changes its own fingerprint. The fingerprint counts only
-  the files a dependency publishes (its `package.json` `files`), so binaries that install or pod
-  prepare scripts download into a package, such as `react-native-audio-api`'s xcframeworks, no longer
-  turn the next `native ensure` in that worktree into a rebuild.
-- A linked worktree without its own `.sim-fleet/project.json` reads its main checkout's copy for the
-  native fingerprint and cache. Before, it fell back to the generic `Sim Fleet` cache and the default
-  fingerprint inputs, so it never reused builds from the main checkout or the project's cache. The
-  main-checkout lookup ignores a `GIT_DIR` inherited from a calling git hook.
+- A worktree's first native build no longer changes its own fingerprint. Files a dependency's
+  `package.json` `files` list excludes with a `!` pattern do not count, so binaries that install or
+  pod prepare scripts download into a package, such as `react-native-audio-api`'s xcframeworks, no
+  longer turn the next `native ensure` in that worktree into a rebuild. Exclusions match the way npm
+  packs: case-insensitively, at any depth when they have no slash, and the last matching pattern
+  wins. Everything else in a dependency's native folders still counts.
+- A linked worktree uses its main checkout's `.sim-fleet/project.json` for the native fingerprint and
+  cache, as the rest of simfleet already does, even when it has a copy of its own. Before, a worktree
+  without one fell back to the generic `Sim Fleet` cache and the default fingerprint inputs, so it
+  never reused builds from the main checkout or the project's cache. The main-checkout lookup ignores
+  `GIT_DIR` and related variables inherited from a calling git hook.
 - A dependency's native folder whose name differs in case from simfleet's list, such as
-  react-native-reanimated's `Common/`, is hashed under its on-disk name, and a `files` list simfleet
-  cannot read keeps every native file of the package. `files` patterns match the way npm packs them:
-  case-insensitively, and at any depth when they have no slash. A native folder that is a symlink
-  counts again.
+  react-native-reanimated's `Common/`, is hashed under its on-disk name. A symlinked native folder
+  counts, and a native folder that cannot be read no longer drops the dependency's other folders.
 - `lane down` stops the agent-device daemon that ran in the lane's state directory
   (`agent-device daemon stop --state-dir`) before it deletes that directory; before, the daemon kept
   running with no lane and no state directory. When the daemon cannot be stopped, the directory stays,

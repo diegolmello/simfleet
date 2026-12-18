@@ -27,14 +27,14 @@ const MEMO_ENTRY_LIMIT = 100_000;
 const DEFAULT_EXPO_LOCAL_MODULES_DIRECTORY = "modules";
 const LOCAL_MODULE_MANIFESTS = ["expo-module.config.json", "package.json"];
 
-// The project config is usually kept out of git, so a linked worktree reads
-// its main checkout's copy and shares that checkout's cache and inputs.
+// Like resolveProjectRoot in config.ts, a linked worktree uses its main
+// checkout's project config, so both share one cache and one set of inputs.
 function projectConfigPath(projectRoot) {
-  const own = path.join(projectRoot, PROJECT_CONFIG_FILE);
-  if (isFile(own)) return own;
   const main = mainCheckoutFor(projectRoot);
   const shared = main ? path.join(main, PROJECT_CONFIG_FILE) : null;
-  return shared && isFile(shared) ? shared : null;
+  if (shared && isFile(shared)) return shared;
+  const own = path.join(projectRoot, PROJECT_CONFIG_FILE);
+  return isFile(own) ? own : null;
 }
 
 function readProjectConfig(projectRoot) {
@@ -120,11 +120,10 @@ function nativeInputFiles(projectRoot, platform, inputs = fingerprintInputs(proj
   return [...new Set(candidates)].filter((relative) => isFile(path.join(projectRoot, relative))).sort();
 }
 
-function sharedProjectConfigEntry(projectRoot, projectFiles, inputs) {
-  if (projectFiles.includes(PROJECT_CONFIG_FILE)) return [];
+function projectConfigEntry(projectRoot, inputs) {
   if (!inputs.rootFiles.includes(PROJECT_CONFIG_FILE)) return [];
-  const shared = projectConfigPath(projectRoot);
-  return shared ? [{ key: PROJECT_CONFIG_FILE, absolute: shared }] : [];
+  const configPath = projectConfigPath(projectRoot);
+  return configPath ? [{ key: PROJECT_CONFIG_FILE, absolute: configPath }] : [];
 }
 
 function dependencyNames(projectRoot) {
@@ -157,8 +156,8 @@ function matchesFilesPattern(relative, pattern) {
 }
 
 // Install and pod prepare scripts can download binaries into a package during
-// the first build, so only the files a package publishes count.
-function publishedFileFilter(packageRoot) {
+// the first build, so files the package's `files` list excludes do not count.
+function unexcludedFileFilter(packageRoot) {
   const isInstalledPackage = packageRoot.split(path.sep).includes("node_modules");
   const files = readManifest(packageRoot).files;
   const isReadableFilesList =
@@ -168,12 +167,12 @@ function publishedFileFilter(packageRoot) {
   }
   return (relative) => {
     const posixRelative = relative.split(path.sep).join("/");
-    let published = false;
+    let excluded = false;
     for (const pattern of files) {
-      const excluded = pattern.startsWith("!");
-      if (matchesFilesPattern(posixRelative, excluded ? pattern.slice(1) : pattern)) published = !excluded;
+      const negated = pattern.startsWith("!");
+      if (matchesFilesPattern(posixRelative, negated ? pattern.slice(1) : pattern)) excluded = negated;
     }
-    return published;
+    return !excluded;
   };
 }
 
@@ -181,7 +180,13 @@ function directoriesAsNamedOnDisk(root, entryNames, wantedNames) {
   const wanted = new Set(wantedNames.map((name) => name.toLowerCase()));
   return entryNames
     .filter((entryName) => wanted.has(entryName.toLowerCase()))
-    .filter((entryName) => fs.statSync(path.join(root, entryName), { throwIfNoEntry: false })?.isDirectory() ?? false)
+    .filter((entryName) => {
+      try {
+        return fs.statSync(path.join(root, entryName), { throwIfNoEntry: false })?.isDirectory() ?? false;
+      } catch {
+        return false;
+      }
+    })
     .sort();
 }
 
@@ -198,9 +203,9 @@ function dependencyNativeFiles(projectRoot, name) {
         ? [...DEPENDENCY_NATIVE_DIRECTORIES, ...REACT_NATIVE_NATIVE_DIRECTORIES]
         : DEPENDENCY_NATIVE_DIRECTORIES
     );
-    const isPublished = publishedFileFilter(packageRoot);
+    const isCounted = unexcludedFileFilter(packageRoot);
     return [...podspecs, ...directories.flatMap((directory) => walkFiles(packageRoot, directory))]
-      .filter((relative) => !JAVASCRIPT_EXTENSIONS.has(path.extname(relative)) && isPublished(relative))
+      .filter((relative) => !JAVASCRIPT_EXTENSIONS.has(path.extname(relative)) && isCounted(relative))
       .map((relative) => ({
         key: path.join("node_modules", name, relative),
         absolute: path.join(packageRoot, relative),
@@ -210,9 +215,10 @@ function dependencyNativeFiles(projectRoot, name) {
   }
 }
 
-function readManifest(projectRoot) {
+function readManifest(directory) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"));
+    const manifest = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
+    return manifest !== null && typeof manifest === "object" ? manifest : {};
   } catch {
     return {};
   }
@@ -277,8 +283,10 @@ function nativeInputEntries(projectRoot, platform) {
     ...new Set([...nativeInputFiles(projectRoot, platform, inputs), ...expoLocalModuleFiles(projectRoot, platform)]),
   ];
   const projectEntries = [
-    ...projectFiles.map((relative) => ({ key: relative, absolute: path.join(projectRoot, relative) })),
-    ...sharedProjectConfigEntry(projectRoot, projectFiles, inputs),
+    ...projectFiles
+      .filter((relative) => relative !== PROJECT_CONFIG_FILE)
+      .map((relative) => ({ key: relative, absolute: path.join(projectRoot, relative) })),
+    ...projectConfigEntry(projectRoot, inputs),
   ];
   const dependencyEntries = dependencyNames(projectRoot).flatMap((name) =>
     dependencyNativeFiles(projectRoot, name)

@@ -452,7 +452,7 @@ describe("native fingerprint inputs", () => {
     expect(afterNative).not.toBe(before);
   });
 
-  test("files a dependency adds after install, outside its published files, leave the fingerprint alone", async () => {
+  test("files a dependency adds after install, which its files list excludes, leave the fingerprint alone", async () => {
     const root = project({ "react-native-audio-api": "1.0.0" });
     const cache = temporaryDirectory("fleet-fingerprint-cache-");
     const packageRoot = "node_modules/react-native-audio-api";
@@ -475,6 +475,32 @@ describe("native fingerprint inputs", () => {
 
     expect(afterDownload).toBe(before);
     expect(afterPublishedEdit).not.toBe(before);
+  });
+
+  test("a native folder its files list leaves out still counts", async () => {
+    const root = project({ "react-native-forked": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const packageRoot = "node_modules/react-native-forked";
+    writeFile(root, `${packageRoot}/package.json`, JSON.stringify({ name: "react-native-forked", files: ["lib/"] }));
+    writeFile(root, `${packageRoot}/ios/Forked.m`, "@implementation Forked @end\n");
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, `${packageRoot}/ios/Forked.m`, "@implementation Forked - (void)edit {} @end\n");
+
+    expect(await fingerprint(root, cache)).not.toBe(before);
+  });
+
+  test("a dependency whose package.json is not an object keeps every native file", async () => {
+    const root = project({ "react-native-odd": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const packageRoot = "node_modules/react-native-odd";
+    writeFile(root, `${packageRoot}/package.json`, "null");
+    writeFile(root, `${packageRoot}/ios/Odd.m`, "@implementation Odd @end\n");
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, `${packageRoot}/ios/Odd.m`, "@implementation Odd - (void)edit {} @end\n");
+
+    expect(await fingerprint(root, cache)).not.toBe(before);
   });
 
   test("a linked worktree without its own project config uses the main checkout's", async () => {
@@ -510,6 +536,27 @@ describe("native fingerprint inputs", () => {
       provider._testing.entryDirectory(context(main), projectCache),
     );
     expect(provider._testing.entryDirectory(context(main), projectCache)).toContain(
+      `${path.sep}fixture-app Sim Fleet${path.sep}`,
+    );
+  });
+
+  test("a linked worktree with its own project config still uses the main checkout's", async () => {
+    const main = project();
+    writeFile(main, ".git/info/exclude", ".sim-fleet/\n");
+    writeFile(main, ".sim-fleet/project.json", JSON.stringify({ projectName: "fixture-app" }));
+    const worktree = path.join(temporaryDirectory("fleet-fingerprint-worktree-"), "feature");
+    execFileSync("git", ["-C", main, "worktree", "add", "-q", "--detach", worktree]);
+    writeFile(worktree, ".sim-fleet/project.json", JSON.stringify({ projectName: "stale-copy" }));
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const worktreeContext = {
+      platform: "ios",
+      projectRoot: worktree,
+      runOptions: { configuration: "Debug" },
+      fingerprintHash: "same",
+    };
+
+    expect(await fingerprint(worktree, cache)).toBe(await fingerprint(main, cache));
+    expect(provider._testing.entryDirectory(worktreeContext, {} as CacheOptions)).toContain(
       `${path.sep}fixture-app Sim Fleet${path.sep}`,
     );
   });
@@ -558,39 +605,52 @@ describe("native fingerprint inputs", () => {
     expect(await fingerprint(root, cache)).not.toBe(before);
   });
 
-  test("a files list matches folder names whatever their case", async () => {
-    const root = project({ "react-native-worklets": "1.0.0" });
+  test("a native folder that cannot be read leaves the dependency's other native folders counted", async () => {
+    const root = project({ "react-native-looped": "1.0.0" });
     const cache = temporaryDirectory("fleet-fingerprint-cache-");
-    const packageRoot = "node_modules/react-native-worklets";
-    writeFile(root, `${packageRoot}/package.json`, JSON.stringify({ name: "react-native-worklets", files: ["common/"] }));
-    writeFile(root, `${packageRoot}/Common/cpp/Worklets.cpp`, "int worklets = 1;\n");
+    const packageRoot = "node_modules/react-native-looped";
+    writeFile(root, `${packageRoot}/package.json`, JSON.stringify({ name: "react-native-looped" }));
+    writeFile(root, `${packageRoot}/ios/Looped.m`, "@implementation Looped @end\n");
+    fs.symlinkSync("android", path.join(root, packageRoot, "android"));
 
     const before = await fingerprint(root, cache);
-    writeFile(root, `${packageRoot}/Common/cpp/Worklets.cpp`, "int worklets = 2;\n");
+    writeFile(root, `${packageRoot}/ios/Looped.m`, "@implementation Looped - (void)edit {} @end\n");
 
     expect(await fingerprint(root, cache)).not.toBe(before);
   });
 
-  test("a files pattern without a slash matches at any depth", async () => {
+  test("a files exclusion matches folder names whatever their case", async () => {
+    const root = project({ "react-native-worklets": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const packageRoot = "node_modules/react-native-worklets";
+    writeFile(
+      root,
+      `${packageRoot}/package.json`,
+      JSON.stringify({ name: "react-native-worklets", files: ["Common/", "!common/downloads"] }),
+    );
+    writeFile(root, `${packageRoot}/Common/cpp/Worklets.cpp`, "int worklets = 1;\n");
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, `${packageRoot}/Common/downloads/libworklets.a`, "archive\n");
+
+    expect(await fingerprint(root, cache)).toBe(before);
+  });
+
+  test("a files exclusion without a slash matches at any depth", async () => {
     const root = project({ "react-native-codec": "1.0.0" });
     const cache = temporaryDirectory("fleet-fingerprint-cache-");
     const packageRoot = "node_modules/react-native-codec";
     writeFile(
       root,
       `${packageRoot}/package.json`,
-      JSON.stringify({ name: "react-native-codec", files: ["ios", "android/build.gradle", "cpp", "!*.xcframework"] }),
+      JSON.stringify({ name: "react-native-codec", files: ["ios", "!*.xcframework"] }),
     );
     writeFile(root, `${packageRoot}/ios/Codec.mm`, "@implementation Codec @end\n");
-    writeFile(root, `${packageRoot}/android/src/main/cpp/codec.cpp`, "int codec = 1;\n");
 
-    const before = await fingerprint(root, cache, "android");
-    const iosBefore = await fingerprint(root, cache);
+    const before = await fingerprint(root, cache);
     writeFile(root, `${packageRoot}/ios/Codec.xcframework/Info.plist`, "<plist/>\n");
-    const iosAfterDownload = await fingerprint(root, cache);
-    writeFile(root, `${packageRoot}/android/src/main/cpp/codec.cpp`, "int codec = 2;\n");
 
-    expect(iosAfterDownload).toBe(iosBefore);
-    expect(await fingerprint(root, cache, "android")).not.toBe(before);
+    expect(await fingerprint(root, cache)).toBe(before);
   });
 
   test("a dependency's native folder counts under the casing its files list uses", async () => {
