@@ -163,9 +163,31 @@ export function loadProjectConfig(projectRoot: string): ProjectConfigFile {
   return config;
 }
 
+export type LanesConfig = NonNullable<ProjectConfigFile["lanes"]>;
+
+export function projectLanesReader(
+  projectRoot: string,
+  initialLanes: LanesConfig | undefined,
+): () => LanesConfig | undefined {
+  const projectConfigPath = path.join(projectRoot, PROJECT_CONFIG_RELATIVE_PATH);
+  let lastParsedLanes = initialLanes;
+  return () => {
+    try {
+      const config = JSON.parse(fs.readFileSync(projectConfigPath, "utf8")) as ProjectConfigFile;
+      lastParsedLanes = config.lanes;
+    } catch (error) {
+      console.warn(
+        `[sim-fleet] keeping the previous lane pools: ${projectConfigPath} did not parse (${error})`,
+      );
+    }
+    return lastParsedLanes;
+  };
+}
+
 export const PROJECT_ROOT = resolveProjectRoot(process.env.SIM_FLEET_PROJECT_ROOT || process.cwd());
 const projectConfig = loadProjectConfig(PROJECT_ROOT);
 export const PROJECT_CONFIG = projectConfig;
+export const projectLanes = projectLanesReader(PROJECT_ROOT, projectConfig.lanes);
 export const FRAMEWORK: Framework = projectConfig.framework || "expo";
 
 /**

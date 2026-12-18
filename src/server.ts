@@ -10,6 +10,7 @@ import {
   getVariant,
   isAppEnvironment,
   isBuildMode,
+  projectLanes,
   type AppEnvironment,
   type BuildMode,
 } from "./config";
@@ -1082,13 +1083,14 @@ function reserveLane(
     if (existing) return { session: existing, needsBoot: false, reused: true };
     const lanes = activeLanes();
     const devices = await laneDevices(input.platform);
-    const pool = lanePoolCandidates(devices, PROJECT_CONFIG.lanes, input.platform, input.kind);
+    const lanesConfig = projectLanes();
+    const pool = lanePoolCandidates(devices, lanesConfig, input.platform, input.kind);
     const candidates = input.deviceId
       ? [
           explicitLaneDevice(
             devices,
             pool,
-            PROJECT_CONFIG.lanes,
+            lanesConfig,
             input.platform,
             input.kind,
             input.deviceId,
@@ -1373,7 +1375,7 @@ async function shutDownUnattendedDevices(): Promise<void> {
   const sessions = getAgentSessions();
   const lanes = loadState().sessions;
   const devices = FLEET_CONFIG.managesUnbootedDevices ? await bootedDevices() : [];
-  const reapable = reapableDevices(fleetBoots(), devices, PROJECT_CONFIG.lanes);
+  const reapable = reapableDevices(fleetBoots(), devices, projectLanes());
   const reapableIds = new Set(reapable.map((boot) => boot.deviceId));
   for (const deviceId of unattendedSince.keys()) {
     if (!reapableIds.has(deviceId)) unattendedSince.delete(deviceId);
@@ -2435,7 +2437,7 @@ async function autoSlimTick(): Promise<void> {
   autoSlimRunning = true;
   try {
     const optedOut = new Set(slimOptOuts().map((entry) => entry.deviceId));
-    const stockPool = stockPoolMembers(PROJECT_CONFIG.lanes);
+    const stockPool = stockPoolMembers(projectLanes());
     const processes = await getProcesses();
     const [simulators, simSlim, emulators, toolchain] = await Promise.all([
       getSimulators(processes),
