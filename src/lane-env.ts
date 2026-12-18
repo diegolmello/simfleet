@@ -1,5 +1,6 @@
 import path from "node:path";
 import { controls, isSubagent, sameAgent, type AgentIdentity } from "./identity";
+import type { MetroEnv } from "./metro-env";
 import type { DevicePlatform } from "./state";
 
 export type LaneConnection = {
@@ -9,6 +10,7 @@ export type LaneConnection = {
   port: number | null;
   appId: string;
   agentDeviceEnv: Record<string, string>;
+  metroEnv?: MetroEnv;
 };
 
 export function laneShellVariables(lane: LaneConnection): Record<string, string> {

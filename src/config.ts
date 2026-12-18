@@ -163,11 +163,24 @@ function parseLanes(lanes: unknown, projectConfigPath: string): LanesConfig | un
   return pools;
 }
 
-function readProjectConfigFile(projectConfigPath: string): ProjectConfigFile {
-  const config = JSON.parse(fs.readFileSync(projectConfigPath, "utf8")) as ProjectConfigFile | null;
+function unknownPoolKeys(declaredLanes: unknown): string[] {
+  if (typeof declaredLanes !== "object" || declaredLanes === null) return [];
+  const poolNames: string[] = LANE_POOL_NAMES;
+  return Object.keys(declaredLanes).filter((key) => !poolNames.includes(key) && !key.startsWith("_"));
+}
+
+type UncheckedProjectConfigFile = Omit<ProjectConfigFile, "lanes"> & { lanes?: unknown };
+
+function readUncheckedProjectConfigFile(projectConfigPath: string): UncheckedProjectConfigFile {
+  const config = JSON.parse(fs.readFileSync(projectConfigPath, "utf8")) as UncheckedProjectConfigFile | null;
   if (config?.schemaVersion !== 1) {
     throw new Error(`Unsupported simulator fleet project schema in ${projectConfigPath}`);
   }
+  return config;
+}
+
+function readProjectConfigFile(projectConfigPath: string): ProjectConfigFile {
+  const config = readUncheckedProjectConfigFile(projectConfigPath);
   return { ...config, lanes: parseLanes(config.lanes, projectConfigPath) };
 }
 
@@ -212,10 +225,22 @@ export function projectLanesReader(
     if (problem !== lastWarnedProblem) console.warn(`[sim-fleet] keeping the previous lane pools; ${problem}`);
     lastWarnedProblem = problem;
   };
+  let lastWarnedUnknownKeys = "";
+  const warnUnknownPoolKeys = (unknownKeys: string[]) => {
+    const listedKeys = unknownKeys.join(", ");
+    if (listedKeys && listedKeys !== lastWarnedUnknownKeys) {
+      console.warn(
+        `[sim-fleet] ignoring lanes keys that name no pool in ${projectConfigPath}: ${listedKeys}. Pools are ${LANE_POOL_NAMES.join(", ")}; start a key with _ to mark it a comment`,
+      );
+    }
+    lastWarnedUnknownKeys = listedKeys;
+  };
   return () => {
     let lanes: LanesConfig | undefined;
     try {
-      lanes = readProjectConfigFile(projectConfigPath).lanes;
+      const config = readUncheckedProjectConfigFile(projectConfigPath);
+      lanes = parseLanes(config.lanes, projectConfigPath);
+      warnUnknownPoolKeys(unknownPoolKeys(config.lanes));
     } catch (error) {
       keepPreviousPools(`reading ${projectConfigPath} failed: ${error}`);
       return lastValidLanes;

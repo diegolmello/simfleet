@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `simfleet lane up --env KEY=VALUE` (repeatable) adds variables to that lane's Metro only, on top of
+  the project's `metro.env`, so one agent can run an e2e bundle (`--env RUNNING_E2E_TESTS=true`) while
+  other lanes stay debug. The lane keeps them through `lane switch`; `lane up`, `lane list` and
+  `lane env` show them. Invalid names and the variables simfleet sets for Metro are refused.
+- Every lane's Metro runs with `TMPDIR` under `$TMPDIR/simfleet-metro/<hash of the lane's --env>`, so
+  Metro's transform cache (which leaves inlined environment variables out of its key) is never shared
+  between lanes with different `--env` values, nor with Metro runs outside simfleet. The first lane
+  after upgrading starts with a cold cache.
 - A subagent gets a lane of its own: with `SIMFLEET_SUBAGENT=<name>` set, `lane up` gives it a device
   no other lane holds, even in its parent's worktree, and `lane env`, `launch`, `wait`, `log`, `stop`
   and `open-url` find only its lane; from the parent they take its own lane, then its subagents'. The
@@ -64,7 +72,8 @@ All notable changes to this project are documented here. The format follows
   whenever the problem changes. `"lanes": {}` drops every fixed pool: slim lanes then use any device
   outside a pool, and stock and tablet lanes fail until a pool is set. At startup a bad pool stops
   the server and every `simfleet` command with an error naming it. Keys under `lanes` other than the
-  six pools, such as `_comment`, are ignored.
+  six pools are ignored; one starting with `_`, such as `_comment`, is a comment, and any other
+  logs a warning naming it, so a misspelled pool shows up in the server log.
 - A worktree's first native build no longer forces a second one. A build can add files inside
   dependencies, such as the xcframeworks `react-native-audio-api`'s pod prepare script downloads, which
   changes the worktree's fingerprint. After a build, `native ensure` hashes the native inputs again; if

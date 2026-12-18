@@ -113,6 +113,7 @@ import {
   nativeIdentifierFor,
 } from "./native";
 import { createFleetWorktree } from "./worktree";
+import { describeMetroEnv, sameMetroEnv, validateMetroEnv, type MetroEnv } from "./metro-env";
 import { type PlatformDevice, reapableDevices } from "./unattended";
 import { stopStaleAppductDaemons } from "./appduct";
 import {
@@ -707,6 +708,7 @@ type LaneInput = {
   bootedByLane?: boolean;
   stock?: boolean;
   tablet?: boolean;
+  metroEnv?: MetroEnv;
 };
 
 function replacesBootedLane(sessions: FleetSession[], input: LaneInput): boolean {
@@ -791,6 +793,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
       : {}),
     ...(input.stock ? { stock: true } : {}),
     ...(input.tablet ? { tablet: true } : {}),
+    ...(input.metroEnv && Object.keys(input.metroEnv).length ? { metroEnv: input.metroEnv } : {}),
   };
   const session: FleetSession =
     input.mode === "debug"
@@ -1048,6 +1051,7 @@ type AcquireInput = {
   deviceId?: string;
   kind: LaneKind;
   owner: AgentIdentity;
+  metroEnv: MetroEnv;
 };
 
 /**
@@ -1080,6 +1084,12 @@ function reserveLane(
     if (existing && laneKindFor(existing) !== input.kind) {
       throw new HttpError(
         `This worktree already has a ${laneKindFor(existing)} ${input.platform} lane; run simfleet lane down first`,
+        409,
+      );
+    }
+    if (existing && !sameMetroEnv(existing.metroEnv, input.metroEnv)) {
+      throw new HttpError(
+        `This worktree already has ${input.platform} lane ${existing.id} with Metro env ${describeMetroEnv(existing.metroEnv)}; pass the same --env or run simfleet lane down first`,
         409,
       );
     }
@@ -1133,6 +1143,7 @@ function reserveLane(
       bootedByLane: needsBoot,
       stock: input.kind !== "slim",
       tablet: input.kind === "tablet",
+      metroEnv: input.metroEnv,
     });
     return { session, needsBoot, reused: false };
   });
@@ -1230,6 +1241,7 @@ async function laneConnection(session: FleetSession) {
     ...(platform === "android" ? { serial } : {}),
     port: session.port,
     metroUrl: `http://${FLEET_CONFIG.host}:${session.port}`,
+    metroEnv: session.metroEnv ?? {},
   };
 }
 
@@ -2218,6 +2230,12 @@ const server = Bun.serve<ControlSocketData>({
         ) {
           return errorResponse("worktreePath and platform=ios|android are required");
         }
+        let metroEnv: MetroEnv;
+        try {
+          metroEnv = validateMetroEnv(input.env);
+        } catch (error) {
+          return errorResponse(error);
+        }
         await assertDiskFloor(input.worktreePath);
         const job = startLaneAcquireJob({
           worktreePath: input.worktreePath,
@@ -2226,6 +2244,7 @@ const server = Bun.serve<ControlSocketData>({
           deviceId: input.deviceId,
           kind: laneKindFor({ stock: input.stock === true, tablet: input.tablet === true }),
           owner,
+          metroEnv,
         });
         return json(
           { job, pollUrl: `/api/v1/lanes/acquire-jobs/${encodeURIComponent(job.id)}` },
