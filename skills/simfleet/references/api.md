@@ -164,5 +164,6 @@ Emulators are addressed by AVD name. `GET /api/v1/status` includes `emulators[]`
 - `POST /api/v1/simulators/{udid}/boot` and `/api/v1/emulators/{avd}/boot` slim and verify. Send
   `{ "stock": true }` only when the user explicitly wants stock services; that records an opt-out.
 - `status.autoSlim` lists devices the fleet is slimming (`slimming`), iOS simulators that need a
-  reboot to slim (`needs-reboot`), and explicit opt-outs (`opted-out`). `restore` opts out; `slim`
-  opts back in.
+  reboot to slim (`needs-reboot`), and devices kept stock (`opted-out`), with `reason` saying why: in
+  a stock lane pool, held by a stock lane, or restored or booted stock on request. `restore` opts
+  out; `slim` opts back in.

@@ -228,7 +228,7 @@ export function projectLanesReader(
     }
     lastValidLanes = lanes;
     warnedSinceLastValidRead = false;
-    return lastValidLanes;
+    return lanes;
   };
 }
 
