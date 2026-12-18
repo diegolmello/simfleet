@@ -1084,14 +1084,14 @@ function reserveLane(
     if (existing) return { session: existing, needsBoot: false, reused: true };
     const lanes = activeLanes();
     const devices = await laneDevices(input.platform);
-    const lanesConfig = projectLanes();
-    const pool = lanePoolCandidates(devices, lanesConfig, input.platform, input.kind);
+    const lanePools = projectLanes();
+    const pool = lanePoolCandidates(devices, lanePools, input.platform, input.kind);
     const candidates = input.deviceId
       ? [
           explicitLaneDevice(
             devices,
             pool,
-            lanesConfig,
+            lanePools,
             input.platform,
             input.kind,
             input.deviceId,

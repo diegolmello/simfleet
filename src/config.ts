@@ -136,22 +136,26 @@ function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
 
+function parseLanes(lanes: unknown, projectConfigPath: string): LanesConfig | undefined {
+  if (lanes === undefined) return undefined;
+  if (typeof lanes !== "object" || lanes === null || Array.isArray(lanes)) {
+    throw new Error(`lanes in ${projectConfigPath} must be an object of device name lists`);
+  }
+  for (const [pool, deviceNames] of Object.entries(lanes)) {
+    if (!isStringList(deviceNames)) {
+      throw new Error(`lanes.${pool} in ${projectConfigPath} must be a list of device names`);
+    }
+  }
+  return lanes as LanesConfig;
+}
+
 function readProjectConfigFile(projectConfigPath: string): ProjectConfigFile {
-  const config = JSON.parse(fs.readFileSync(projectConfigPath, "utf8")) as ProjectConfigFile | null;
-  if (config?.schemaVersion !== 1) {
+  const parsed: unknown = JSON.parse(fs.readFileSync(projectConfigPath, "utf8"));
+  if ((parsed as { schemaVersion?: unknown } | null)?.schemaVersion !== 1) {
     throw new Error(`Unsupported simulator fleet project schema in ${projectConfigPath}`);
   }
-  if (config.lanes !== undefined) {
-    if (typeof config.lanes !== "object" || config.lanes === null || Array.isArray(config.lanes)) {
-      throw new Error(`lanes in ${projectConfigPath} must be an object of device name lists`);
-    }
-    for (const [pool, deviceNames] of Object.entries(config.lanes)) {
-      if (!isStringList(deviceNames)) {
-        throw new Error(`lanes.${pool} in ${projectConfigPath} must be a list of device names`);
-      }
-    }
-  }
-  return config;
+  const config = parsed as ProjectConfigFile;
+  return { ...config, lanes: parseLanes(config.lanes as unknown, projectConfigPath) };
 }
 
 export function loadProjectConfig(projectRoot: string): ProjectConfigFile {
