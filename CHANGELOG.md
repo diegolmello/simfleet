@@ -63,7 +63,9 @@ All notable changes to this project are documented here. The format follows
   main-checkout lookup ignores a `GIT_DIR` inherited from a calling git hook.
 - A dependency's native folder whose name differs in case from simfleet's list, such as
   react-native-reanimated's `Common/`, is hashed under its on-disk name, and a `files` list simfleet
-  cannot read keeps every native file of the package.
+  cannot read keeps every native file of the package. `files` patterns match the way npm packs them:
+  case-insensitively, and at any depth when they have no slash. A native folder that is a symlink
+  counts again.
 - `lane down` stops the agent-device daemon that ran in the lane's state directory
   (`agent-device daemon stop --state-dir`) before it deletes that directory; before, the daemon kept
   running with no lane and no state directory. When the daemon cannot be stopped, the directory stays,

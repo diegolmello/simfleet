@@ -519,15 +519,78 @@ describe("native fingerprint inputs", () => {
     const worktree = path.join(temporaryDirectory("fleet-fingerprint-worktree-"), "feature");
     execFileSync("git", ["-C", main, "worktree", "add", "-q", "--detach", worktree]);
     const unrelated = project();
-    const fingerprintModule = path.resolve(import.meta.dir, "../src/native-fingerprint.cjs");
+    const gitCheckoutModule = path.resolve(import.meta.dir, "../src/git-checkout.cjs");
 
     const resolvedMain = execFileSync(
       process.execPath,
-      ["-e", `console.log(require(${JSON.stringify(fingerprintModule)}).mainCheckoutFor(${JSON.stringify(worktree)}))`],
+      ["-e", `console.log(require(${JSON.stringify(gitCheckoutModule)}).mainCheckoutFor(${JSON.stringify(worktree)}))`],
       { encoding: "utf8", env: { ...process.env, GIT_DIR: path.join(unrelated, ".git") } },
     ).trim();
 
     expect(fs.realpathSync(resolvedMain)).toBe(fs.realpathSync(main));
+  });
+
+  test("a worktree created after a failed lookup at its path still finds its main checkout", () => {
+    const main = project();
+    const worktree = path.join(temporaryDirectory("fleet-fingerprint-worktree-"), "feature");
+    const gitCheckout = require("../src/git-checkout.cjs") as {
+      mainCheckoutFor: (directory: string) => string | null;
+    };
+
+    const beforeCreation = gitCheckout.mainCheckoutFor(worktree);
+    execFileSync("git", ["-C", main, "worktree", "add", "-q", "--detach", worktree]);
+    const afterCreation = gitCheckout.mainCheckoutFor(worktree);
+
+    expect(beforeCreation).toBeNull();
+    expect(fs.realpathSync(afterCreation ?? "")).toBe(fs.realpathSync(main));
+  });
+
+  test("a dependency's native folder that is a symlink counts", async () => {
+    const root = project({ "@app/linked-kit": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    writeFile(root, "native-sources/ios/Kit.m", "@implementation Kit @end\n");
+    writeFile(root, "node_modules/@app/linked-kit/package.json", '{"name":"@app/linked-kit"}');
+    fs.symlinkSync(path.join(root, "native-sources", "ios"), path.join(root, "node_modules/@app/linked-kit/ios"));
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, "native-sources/ios/Kit.m", "@implementation Kit - (void)edit {} @end\n");
+
+    expect(await fingerprint(root, cache)).not.toBe(before);
+  });
+
+  test("a files list matches folder names whatever their case", async () => {
+    const root = project({ "react-native-worklets": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const packageRoot = "node_modules/react-native-worklets";
+    writeFile(root, `${packageRoot}/package.json`, JSON.stringify({ name: "react-native-worklets", files: ["common/"] }));
+    writeFile(root, `${packageRoot}/Common/cpp/Worklets.cpp`, "int worklets = 1;\n");
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, `${packageRoot}/Common/cpp/Worklets.cpp`, "int worklets = 2;\n");
+
+    expect(await fingerprint(root, cache)).not.toBe(before);
+  });
+
+  test("a files pattern without a slash matches at any depth", async () => {
+    const root = project({ "react-native-codec": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const packageRoot = "node_modules/react-native-codec";
+    writeFile(
+      root,
+      `${packageRoot}/package.json`,
+      JSON.stringify({ name: "react-native-codec", files: ["ios", "android/build.gradle", "cpp", "!*.xcframework"] }),
+    );
+    writeFile(root, `${packageRoot}/ios/Codec.mm`, "@implementation Codec @end\n");
+    writeFile(root, `${packageRoot}/android/src/main/cpp/codec.cpp`, "int codec = 1;\n");
+
+    const before = await fingerprint(root, cache, "android");
+    const iosBefore = await fingerprint(root, cache);
+    writeFile(root, `${packageRoot}/ios/Codec.xcframework/Info.plist`, "<plist/>\n");
+    const iosAfterDownload = await fingerprint(root, cache);
+    writeFile(root, `${packageRoot}/android/src/main/cpp/codec.cpp`, "int codec = 2;\n");
+
+    expect(iosAfterDownload).toBe(iosBefore);
+    expect(await fingerprint(root, cache, "android")).not.toBe(before);
   });
 
   test("a dependency's native folder counts under the casing its files list uses", async () => {

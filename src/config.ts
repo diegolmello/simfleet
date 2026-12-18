@@ -2,6 +2,10 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 
+const { mainCheckoutFor } = require("./git-checkout.cjs") as {
+  mainCheckoutFor: (directory: string) => string | null;
+};
+
 export const APP_ENVIRONMENTS = ["development", "staging", "preprod", "production"] as const;
 export const BUILD_MODES = ["debug", "release"] as const;
 
@@ -101,10 +105,6 @@ export const PROJECT_CONFIG_RELATIVE_PATH = path.join(".sim-fleet", "project.jso
 function hasProjectConfig(directory: string): boolean {
   return fs.existsSync(path.join(directory, PROJECT_CONFIG_RELATIVE_PATH));
 }
-
-const { mainCheckoutFor } = require("./native-fingerprint.cjs") as {
-  mainCheckoutFor: (directory: string) => string | null;
-};
 
 /**
  * The fleet always runs against the main checkout: that is where shared

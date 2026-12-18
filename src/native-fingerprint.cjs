@@ -2,6 +2,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const { environmentWithoutGitOverrides, mainCheckoutFor } = require("./git-checkout.cjs");
 
 const DEFAULT_ROOT_FILES = [
   "app.config.js",
@@ -25,35 +26,6 @@ const JAVASCRIPT_EXTENSIONS = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".t
 const MEMO_ENTRY_LIMIT = 100_000;
 const DEFAULT_EXPO_LOCAL_MODULES_DIRECTORY = "modules";
 const LOCAL_MODULE_MANIFESTS = ["expo-module.config.json", "package.json"];
-
-const mainCheckouts = new Map();
-
-function environmentWithoutGitOverrides() {
-  const environment = { ...process.env };
-  delete environment.GIT_DIR;
-  delete environment.GIT_WORK_TREE;
-  delete environment.GIT_COMMON_DIR;
-  return environment;
-}
-
-function readMainCheckout(directory) {
-  try {
-    const commonDirectory = execFileSync(
-      "git",
-      ["-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: environmentWithoutGitOverrides() }
-    ).trim();
-    return path.basename(commonDirectory) === ".git" ? path.dirname(commonDirectory) : null;
-  } catch {
-    return null;
-  }
-}
-
-function mainCheckoutFor(directory) {
-  const resolved = path.resolve(directory);
-  if (!mainCheckouts.has(resolved)) mainCheckouts.set(resolved, readMainCheckout(resolved));
-  return mainCheckouts.get(resolved);
-}
 
 // The project config is usually kept out of git, so a linked worktree reads
 // its main checkout's copy and shares that checkout's cache and inputs.
@@ -102,7 +74,7 @@ function platformFiles(projectRoot, platform) {
     return execFileSync(
       "git",
       ["-C", projectRoot, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", directory],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: environmentWithoutGitOverrides() }
     )
       .split("\0")
       .filter(Boolean);
@@ -137,8 +109,7 @@ function walkFiles(root, relativeDirectory) {
   return files;
 }
 
-function nativeInputFiles(projectRoot, platform) {
-  const inputs = fingerprintInputs(projectRoot);
+function nativeInputFiles(projectRoot, platform, inputs = fingerprintInputs(projectRoot)) {
   const candidates = [
     ...inputs.rootFiles,
     ...inputs.localNativeFiles,
@@ -149,9 +120,9 @@ function nativeInputFiles(projectRoot, platform) {
   return [...new Set(candidates)].filter((relative) => isFile(path.join(projectRoot, relative))).sort();
 }
 
-function sharedProjectConfigEntry(projectRoot, projectFiles) {
+function sharedProjectConfigEntry(projectRoot, projectFiles, inputs) {
   if (projectFiles.includes(PROJECT_CONFIG_FILE)) return [];
-  if (!fingerprintInputs(projectRoot).rootFiles.includes(PROJECT_CONFIG_FILE)) return [];
+  if (!inputs.rootFiles.includes(PROJECT_CONFIG_FILE)) return [];
   const shared = projectConfigPath(projectRoot);
   return shared ? [{ key: PROJECT_CONFIG_FILE, absolute: shared }] : [];
 }
@@ -163,14 +134,26 @@ function dependencyNames(projectRoot) {
   ];
 }
 
-function matchesFilesPattern(relative, pattern) {
-  const normalized = pattern.replace(/^\.?\//, "").replace(/(\/\*\*)?\/*$/, "");
+function matchesAnchoredPattern(relative, pattern) {
   return (
-    relative === normalized ||
-    relative.startsWith(`${normalized}/`) ||
-    path.matchesGlob(relative, normalized) ||
-    path.matchesGlob(relative, `${normalized}/**`)
+    relative === pattern ||
+    relative.startsWith(`${pattern}/`) ||
+    path.matchesGlob(relative, pattern) ||
+    path.matchesGlob(relative, `${pattern}/**`)
   );
+}
+
+// npm matches `files` case-insensitively, and a pattern without a slash at any depth.
+function matchesFilesPattern(relative, pattern) {
+  const normalized = pattern
+    .toLowerCase()
+    .replace(/^\.?\//, "")
+    .replace(/(\/\*\*)?\/*$/, "");
+  if (normalized === "" || normalized === ".") return true;
+  const lowerRelative = relative.toLowerCase();
+  if (normalized.includes("/")) return matchesAnchoredPattern(lowerRelative, normalized);
+  const segments = lowerRelative.split("/");
+  return segments.some((_, index) => matchesAnchoredPattern(segments.slice(index).join("/"), normalized));
 }
 
 // Install and pod prepare scripts can download binaries into a package during
@@ -199,11 +182,18 @@ function publishedFileFilter(packageRoot) {
   };
 }
 
-function directoriesAsNamedOnDisk(root, wantedNames) {
+function isDirectoryEntry(root, entry) {
+  if (entry.isDirectory()) return true;
+  return (
+    entry.isSymbolicLink() &&
+    (fs.statSync(path.join(root, entry.name), { throwIfNoEntry: false })?.isDirectory() ?? false)
+  );
+}
+
+function directoriesAsNamedOnDisk(root, entries, wantedNames) {
   const wanted = new Set(wantedNames.map((name) => name.toLowerCase()));
-  return fs
-    .readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && wanted.has(entry.name.toLowerCase()))
+  return entries
+    .filter((entry) => wanted.has(entry.name.toLowerCase()) && isDirectoryEntry(root, entry))
     .map((entry) => entry.name)
     .sort();
 }
@@ -212,9 +202,11 @@ function dependencyNativeFiles(projectRoot, name) {
   let packageRoot;
   try {
     packageRoot = fs.realpathSync(path.join(projectRoot, "node_modules", name));
-    const podspecs = fs.readdirSync(packageRoot).filter((entry) => entry.endsWith(".podspec"));
+    const entries = fs.readdirSync(packageRoot, { withFileTypes: true });
+    const podspecs = entries.map((entry) => entry.name).filter((entryName) => entryName.endsWith(".podspec"));
     const directories = directoriesAsNamedOnDisk(
       packageRoot,
+      entries,
       name === "react-native"
         ? [...DEPENDENCY_NATIVE_DIRECTORIES, ...REACT_NATIVE_NATIVE_DIRECTORIES]
         : DEPENDENCY_NATIVE_DIRECTORIES
@@ -293,12 +285,13 @@ function expoLocalModuleFiles(projectRoot, platform) {
 }
 
 function nativeInputEntries(projectRoot, platform) {
+  const inputs = fingerprintInputs(projectRoot);
   const projectFiles = [
-    ...new Set([...nativeInputFiles(projectRoot, platform), ...expoLocalModuleFiles(projectRoot, platform)]),
+    ...new Set([...nativeInputFiles(projectRoot, platform, inputs), ...expoLocalModuleFiles(projectRoot, platform)]),
   ];
   const projectEntries = [
     ...projectFiles.map((relative) => ({ key: relative, absolute: path.join(projectRoot, relative) })),
-    ...sharedProjectConfigEntry(projectRoot, projectFiles),
+    ...sharedProjectConfigEntry(projectRoot, projectFiles, inputs),
   ];
   const dependencyEntries = dependencyNames(projectRoot).flatMap((name) =>
     dependencyNativeFiles(projectRoot, name)
@@ -405,7 +398,6 @@ function calculateNativeFingerprint({ projectRoot, platform, runOptions = {}, me
 
 module.exports = {
   calculateNativeFingerprint,
-  mainCheckoutFor,
   nativeInputEntries,
   nativeInputFiles,
   readProjectConfig,
