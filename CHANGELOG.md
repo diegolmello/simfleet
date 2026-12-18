@@ -61,10 +61,10 @@ All notable changes to this project are documented here. The format follows
   or emulator booted by hand with no lane or claim is shut down once it has been idle, and on iOS
   that covers every simulator with that name. A `project.json` that does not parse, has no `lanes`,
   or has a pool that is not a list of device names keeps the last valid pools and logs a warning
-  whenever the problem changes. `"lanes": {}` drops every fixed pool: slim
-  lanes then use any device outside a pool, and stock and tablet lanes fail until a pool is set. At
-  startup a bad pool stops the server with an error naming it. Keys under `lanes` other than the six
-  pools, such as `_comment`, are ignored.
+  whenever the problem changes. `"lanes": {}` drops every fixed pool: slim lanes then use any device
+  outside a pool, and stock and tablet lanes fail until a pool is set. At startup a bad pool stops
+  the server and every `simfleet` command with an error naming it. Keys under `lanes` other than the
+  six pools, such as `_comment`, are ignored.
 - A worktree's first native build no longer forces a second one. A build can add files inside
   dependencies, such as the xcframeworks `react-native-audio-api`'s pod prepare script downloads, which
   changes the worktree's fingerprint. After a build, `native ensure` hashes the native inputs again; if
