@@ -630,6 +630,41 @@ describe("native fingerprint inputs", () => {
     expect(await fingerprint(root, cache)).not.toBe(before);
   });
 
+  test("a dependency's native code for one platform leaves the other platform's fingerprint alone", async () => {
+    const root = project({ "react-native-codec": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const packageRoot = "node_modules/react-native-codec";
+    writeFile(root, `${packageRoot}/package.json`, '{"name":"react-native-codec"}');
+    writeFile(root, `${packageRoot}/ios/Codec.mm`, "@implementation Codec @end\n");
+    writeFile(root, `${packageRoot}/android/src/main/Codec.kt`, "class Codec\n");
+
+    const iosBefore = await fingerprint(root, cache, "ios");
+    const androidBefore = await fingerprint(root, cache, "android");
+    writeFile(root, `${packageRoot}/android/src/main/Codec.kt`, "class Codec { val edited = true }\n");
+    writeFile(root, `${packageRoot}/common/external/android/arm64-v8a/libcodec.a`, "archive\n");
+    const iosAfterAndroidEdit = await fingerprint(root, cache, "ios");
+    const androidAfterAndroidEdit = await fingerprint(root, cache, "android");
+    writeFile(root, `${packageRoot}/ios/Codec.mm`, "@implementation Codec - (void)edit {} @end\n");
+
+    expect(iosAfterAndroidEdit).toBe(iosBefore);
+    expect(androidAfterAndroidEdit).not.toBe(androidBefore);
+    expect(await fingerprint(root, cache, "android")).toBe(androidAfterAndroidEdit);
+    expect(await fingerprint(root, cache, "ios")).not.toBe(iosBefore);
+  });
+
+  test("Finder .DS_Store files leave the fingerprint alone", async () => {
+    const root = project({ "react-native-codec": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    writeFile(root, "node_modules/react-native-codec/package.json", '{"name":"react-native-codec"}');
+    writeFile(root, "node_modules/react-native-codec/ios/Codec.mm", "@implementation Codec @end\n");
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, "node_modules/react-native-codec/ios/.DS_Store", "finder\n");
+    writeFile(root, "ios/.DS_Store", "finder\n");
+
+    expect(await fingerprint(root, cache)).toBe(before);
+  });
+
   async function buildStoredBeforeInstallDownloads() {
     const root = project({ "react-native-audio-api": "1.0.0" });
     const cache = { cacheDirectory: temporaryDirectory("fleet-build-cache-") };

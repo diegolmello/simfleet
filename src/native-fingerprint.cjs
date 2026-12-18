@@ -20,8 +20,19 @@ const DEFAULT_ROOT_FILES = [
 const DEFAULT_SOURCE_DIRECTORIES = ["plugins", "patches", "firebase"];
 const PROJECT_CONFIG_FILE = ".sim-fleet/project.json";
 const BUILD_OUTPUT_DIRECTORIES = ["build", "Pods", ".gradle", ".cxx", "node_modules"];
-const DEPENDENCY_NATIVE_DIRECTORIES = ["ios", "android", "cpp", "common", "apple"];
-const REACT_NATIVE_NATIVE_DIRECTORIES = ["React", "ReactCommon", "ReactAndroid", "ReactApple", "Libraries"];
+const DEPENDENCY_NATIVE_DIRECTORIES = {
+  ios: ["ios", "apple", "cpp", "common"],
+  android: ["android", "cpp", "common"],
+};
+const REACT_NATIVE_NATIVE_DIRECTORIES = {
+  ios: ["React", "ReactApple", "ReactCommon", "Libraries"],
+  android: ["ReactAndroid", "ReactCommon", "Libraries"],
+};
+const OTHER_PLATFORM_DIRECTORIES = {
+  ios: ["android"],
+  android: ["ios", "apple"],
+};
+const IGNORED_FILE_NAMES = new Set([".DS_Store"]);
 const JAVASCRIPT_EXTENSIONS = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".flow", ".map", ".md"]);
 const MEMO_ENTRY_LIMIT = 100_000;
 const DEFAULT_EXPO_LOCAL_MODULES_DIRECTORY = "modules";
@@ -77,7 +88,7 @@ function platformFiles(projectRoot, platform) {
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: environmentWithoutGitOverrides() }
     )
       .split("\0")
-      .filter(Boolean);
+      .filter((relative) => relative && !IGNORED_FILE_NAMES.has(path.basename(relative)));
   } catch {
     return walkFiles(projectRoot, directory);
   }
@@ -87,7 +98,7 @@ function isFile(absolute) {
   return fs.statSync(absolute, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
-function walkFiles(root, relativeDirectory) {
+function walkFiles(root, relativeDirectory, skippedDirectoryNames = []) {
   const files = [];
   const visit = (relative) => {
     let entries;
@@ -99,7 +110,11 @@ function walkFiles(root, relativeDirectory) {
     for (const entry of entries.sort((left, right) => (left.name < right.name ? -1 : 1))) {
       const child = path.join(relative, entry.name);
       if (entry.isDirectory()) {
-        if (!BUILD_OUTPUT_DIRECTORIES.includes(entry.name)) visit(child);
+        if (!BUILD_OUTPUT_DIRECTORIES.includes(entry.name) && !skippedDirectoryNames.includes(entry.name)) {
+          visit(child);
+        }
+      } else if (IGNORED_FILE_NAMES.has(entry.name)) {
+        continue;
       } else if (entry.isFile() || (entry.isSymbolicLink() && isFile(path.join(root, child)))) {
         files.push(child);
       }
@@ -147,7 +162,7 @@ function directoriesAsNamedOnDisk(root, entryNames, wantedNames) {
     .sort();
 }
 
-function dependencyNativeFiles(projectRoot, name) {
+function dependencyNativeFiles(projectRoot, platform, name) {
   let packageRoot;
   try {
     packageRoot = fs.realpathSync(path.join(projectRoot, "node_modules", name));
@@ -157,10 +172,13 @@ function dependencyNativeFiles(projectRoot, name) {
       packageRoot,
       entryNames,
       name === "react-native"
-        ? [...DEPENDENCY_NATIVE_DIRECTORIES, ...REACT_NATIVE_NATIVE_DIRECTORIES]
-        : DEPENDENCY_NATIVE_DIRECTORIES
+        ? [...DEPENDENCY_NATIVE_DIRECTORIES[platform], ...REACT_NATIVE_NATIVE_DIRECTORIES[platform]]
+        : DEPENDENCY_NATIVE_DIRECTORIES[platform]
     );
-    return [...podspecs, ...directories.flatMap((directory) => walkFiles(packageRoot, directory))]
+    return [
+      ...podspecs,
+      ...directories.flatMap((directory) => walkFiles(packageRoot, directory, OTHER_PLATFORM_DIRECTORIES[platform])),
+    ]
       .filter((relative) => !JAVASCRIPT_EXTENSIONS.has(path.extname(relative)))
       .map((relative) => ({
         key: path.join("node_modules", name, relative),
@@ -203,7 +221,7 @@ function expoLocalModulesDirectories(projectRoot, platform) {
   ];
 }
 
-function localModuleNativeFiles(projectRoot, moduleDirectory) {
+function localModuleNativeFiles(projectRoot, platform, moduleDirectory) {
   let entries;
   try {
     entries = fs.readdirSync(path.join(projectRoot, moduleDirectory));
@@ -213,8 +231,8 @@ function localModuleNativeFiles(projectRoot, moduleDirectory) {
   const rootFiles = entries
     .filter((entry) => entry.endsWith(".podspec") || LOCAL_MODULE_MANIFESTS.includes(entry))
     .map((entry) => path.join(moduleDirectory, entry));
-  const nativeFiles = DEPENDENCY_NATIVE_DIRECTORIES.flatMap((directory) =>
-    walkFiles(projectRoot, path.join(moduleDirectory, directory))
+  const nativeFiles = DEPENDENCY_NATIVE_DIRECTORIES[platform].flatMap((directory) =>
+    walkFiles(projectRoot, path.join(moduleDirectory, directory), OTHER_PLATFORM_DIRECTORIES[platform])
   ).filter((relative) => !JAVASCRIPT_EXTENSIONS.has(path.extname(relative)));
   return [...rootFiles, ...nativeFiles];
 }
@@ -229,7 +247,7 @@ function expoLocalModuleFiles(projectRoot, platform) {
     }
     return modules
       .filter((entry) => entry.isDirectory() && !BUILD_OUTPUT_DIRECTORIES.includes(entry.name))
-      .flatMap((entry) => localModuleNativeFiles(projectRoot, path.join(modulesDirectory, entry.name)));
+      .flatMap((entry) => localModuleNativeFiles(projectRoot, platform, path.join(modulesDirectory, entry.name)));
   });
 }
 
@@ -245,7 +263,7 @@ function nativeInputEntries(projectRoot, platform) {
     ...projectConfigEntry(projectRoot, inputs),
   ];
   const dependencyEntries = dependencyNames(projectRoot).flatMap((name) =>
-    dependencyNativeFiles(projectRoot, name)
+    dependencyNativeFiles(projectRoot, platform, name)
   );
   return [...projectEntries, ...dependencyEntries]
     .map((entry) => ({ ...entry, key: entry.key.replaceAll(path.sep, "/") }))

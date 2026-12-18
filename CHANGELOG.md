@@ -58,6 +58,12 @@ All notable changes to this project are documented here. The format follows
   changes the worktree's fingerprint. After a build, `native ensure` hashes the native inputs again; if
   the build only added files under `node_modules` and changed no existing input, the cache answers the
   new fingerprint with the build it just stored. Any other difference still rebuilds.
+- A dependency's native code for one platform no longer changes the other platform's fingerprint.
+  iOS hashes a dependency's `ios`, `apple`, `cpp` and `common` folders, Android its `android`, `cpp`
+  and `common` folders, and both skip folders named after the other platform inside them (such as
+  Android binaries an Android build downloads under `common/`). Finder `.DS_Store` files no longer
+  count. Building Android in a worktree, or opening its folders in Finder, no longer turns its next
+  iOS `native ensure` into a rebuild.
 - A linked worktree uses its main checkout's `.sim-fleet/project.json` for the native fingerprint and
   cache, as the rest of simfleet already does, even when it has a copy of its own. Before, a worktree
   without one fell back to the generic `Sim Fleet` cache and the default fingerprint inputs, so it
