@@ -150,9 +150,10 @@ function parseLanes(lanes: unknown, projectConfigPath: string): LanesConfig | un
   if (typeof lanes !== "object" || Array.isArray(lanes)) {
     throw new Error(`lanes in ${projectConfigPath} must be an object of device name lists`);
   }
+  const declaredPools = lanes as Record<string, unknown>;
   const pools: LanesConfig = {};
   for (const pool of LANE_POOL_NAMES) {
-    const deviceNames = (lanes as Record<string, unknown>)[pool];
+    const deviceNames = declaredPools[pool];
     if (deviceNames === undefined) continue;
     if (!isStringList(deviceNames)) {
       throw new Error(`lanes.${pool} in ${projectConfigPath} must be a list of device names`);

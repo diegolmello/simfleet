@@ -61,7 +61,7 @@ All notable changes to this project are documented here. The format follows
   or emulator booted by hand with no lane or claim is shut down once it has been idle, and on iOS
   that covers every simulator with that name. A `project.json` that does not parse, has no `lanes`,
   or has a pool that is not a list of device names keeps the last valid pools and logs a warning
-  once per problem. `"lanes": {}` drops every fixed pool: slim
+  whenever the problem changes. `"lanes": {}` drops every fixed pool: slim
   lanes then use any device outside a pool, and stock and tablet lanes fail until a pool is set. At
   startup a bad pool stops the server with an error naming it. Keys under `lanes` other than the six
   pools, such as `_comment`, are ignored.
