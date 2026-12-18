@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadProjectConfig, projectLanesReader, type LanesConfig } from "../src/config";
-import { stockKeepReason, stockLaneDeviceIds } from "../src/lanes";
+import { devicesHeldByStockLanes, stockKeepReason } from "../src/lanes";
 import type { FleetSession } from "../src/state";
 
 const projectRoots: string[] = [];
@@ -131,7 +131,7 @@ describe("project lane pools", () => {
     expect(readLanes()).toEqual(stockPool);
   });
 
-  test("a broken project.json warns once until it is valid again", () => {
+  test("the same problem warns once until the file is valid again", () => {
     const projectRoot = projectWithLanes(stockPool);
     const readLanes = projectLanesReader(projectRoot, undefined);
 
@@ -146,6 +146,20 @@ describe("project lane pools", () => {
     readLanes();
     expect(warn).toHaveBeenCalledTimes(2);
   });
+
+  test("a different problem warns again without a valid read in between", () => {
+    const projectRoot = projectWithLanes(stockPool);
+    const readLanes = projectLanesReader(projectRoot, undefined);
+
+    writeProjectFile(projectRoot, "{");
+    readLanes();
+    writeLanes(projectRoot, { iosStockSimulators: "iPhone" });
+    readLanes();
+    readLanes();
+
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(String(warn.mock.calls[1][0])).toContain("lanes.iosStockSimulators");
+  });
 });
 
 describe("devices held by stock lanes", () => {
@@ -154,7 +168,7 @@ describe("devices held by stock lanes", () => {
   }
 
   test("lists the devices of stock and tablet lanes, not slim ones", () => {
-    const held = stockLaneDeviceIds([
+    const held = devicesHeldByStockLanes([
       lane("STOCK-UDID", { stock: true }),
       lane("Pixel_Tablet_API_36_Stock", { stock: true, tablet: true }),
       lane("SLIM-UDID", {}),

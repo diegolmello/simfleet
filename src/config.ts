@@ -207,10 +207,10 @@ export function projectLanesReader(
 ): () => LanesConfig | undefined {
   const projectConfigPath = path.join(projectRoot, PROJECT_CONFIG_RELATIVE_PATH);
   let lastValidLanes = initialLanes;
-  let warnedSinceLastValidRead = false;
+  let lastWarnedProblem: string | null = null;
   const keepPreviousPools = (problem: string) => {
-    if (!warnedSinceLastValidRead) console.warn(`[sim-fleet] keeping the previous lane pools; ${problem}`);
-    warnedSinceLastValidRead = true;
+    if (problem !== lastWarnedProblem) console.warn(`[sim-fleet] keeping the previous lane pools; ${problem}`);
+    lastWarnedProblem = problem;
   };
   return () => {
     let lanes: LanesConfig | undefined;
@@ -227,7 +227,7 @@ export function projectLanesReader(
       return lastValidLanes;
     }
     lastValidLanes = lanes;
-    warnedSinceLastValidRead = false;
+    lastWarnedProblem = null;
     return lanes;
   };
 }

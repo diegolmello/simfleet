@@ -90,7 +90,7 @@ import {
   occupiesSlot,
   pickLaneDevice,
   stockKeepReason,
-  stockLaneDeviceIds,
+  devicesHeldByStockLanes,
   stockPoolMembers,
   type LaneDeviceCandidate,
   type LaneKind,
@@ -2448,7 +2448,7 @@ async function autoSlimTick(): Promise<void> {
     ]);
     const stockKeepers: StockKeepers = {
       stockPoolNames: stockPoolMembers(projectLanes()),
-      stockLaneDeviceIds: stockLaneDeviceIds(loadState().sessions),
+      stockLaneDeviceIds: devicesHeldByStockLanes(loadState().sessions),
       optedOutDeviceIds: new Set(slimOptOuts().map((entry) => entry.deviceId)),
     };
     const report: AutoSlimEntry[] = [];

@@ -44,7 +44,7 @@ export function poolKindOf(
   return LANE_KINDS.find((kind) => lanePool(lanes, platform, kind)?.includes(deviceName)) ?? null;
 }
 
-export function stockLaneDeviceIds(sessions: FleetSession[]): Set<string> {
+export function devicesHeldByStockLanes(sessions: FleetSession[]): Set<string> {
   return new Set(sessions.filter((session) => session.stock).map((session) => session.simulatorUdid));
 }
 
