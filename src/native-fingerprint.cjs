@@ -133,49 +133,6 @@ function dependencyNames(projectRoot) {
   ];
 }
 
-function matchesAnchoredPattern(relative, pattern) {
-  return (
-    relative === pattern ||
-    relative.startsWith(`${pattern}/`) ||
-    path.matchesGlob(relative, pattern) ||
-    path.matchesGlob(relative, `${pattern}/**`)
-  );
-}
-
-// npm matches `files` case-insensitively, and a pattern without a slash at any depth.
-function matchesFilesPattern(relative, pattern) {
-  const normalized = pattern
-    .toLowerCase()
-    .replace(/^\.?\//, "")
-    .replace(/(\/\*\*)?\/*$/, "");
-  if (normalized === "" || normalized === ".") return true;
-  const lowerRelative = relative.toLowerCase();
-  if (normalized.includes("/")) return matchesAnchoredPattern(lowerRelative, normalized);
-  const segments = lowerRelative.split("/");
-  return segments.some((_, index) => matchesAnchoredPattern(segments.slice(index).join("/"), normalized));
-}
-
-// Install and pod prepare scripts can download binaries into a package during
-// the first build, so files the package's `files` list excludes do not count.
-function unexcludedFileFilter(packageRoot) {
-  const isInstalledPackage = packageRoot.split(path.sep).includes("node_modules");
-  const files = readManifest(packageRoot).files;
-  const isReadableFilesList =
-    Array.isArray(files) && files.every((pattern) => typeof pattern === "string");
-  if (!isInstalledPackage || !isReadableFilesList || typeof path.matchesGlob !== "function") {
-    return () => true;
-  }
-  return (relative) => {
-    const posixRelative = relative.split(path.sep).join("/");
-    let excluded = false;
-    for (const pattern of files) {
-      const negated = pattern.startsWith("!");
-      if (matchesFilesPattern(posixRelative, negated ? pattern.slice(1) : pattern)) excluded = negated;
-    }
-    return !excluded;
-  };
-}
-
 function directoriesAsNamedOnDisk(root, entryNames, wantedNames) {
   const wanted = new Set(wantedNames.map((name) => name.toLowerCase()));
   return entryNames
@@ -203,9 +160,8 @@ function dependencyNativeFiles(projectRoot, name) {
         ? [...DEPENDENCY_NATIVE_DIRECTORIES, ...REACT_NATIVE_NATIVE_DIRECTORIES]
         : DEPENDENCY_NATIVE_DIRECTORIES
     );
-    const isCounted = unexcludedFileFilter(packageRoot);
     return [...podspecs, ...directories.flatMap((directory) => walkFiles(packageRoot, directory))]
-      .filter((relative) => !JAVASCRIPT_EXTENSIONS.has(path.extname(relative)) && isCounted(relative))
+      .filter((relative) => !JAVASCRIPT_EXTENSIONS.has(path.extname(relative)))
       .map((relative) => ({
         key: path.join("node_modules", name, relative),
         absolute: path.join(packageRoot, relative),
@@ -375,24 +331,44 @@ function reducedInputContents(relative, absolute) {
   );
 }
 
-function calculateNativeFingerprint({ projectRoot, platform, runOptions = {}, memoPath }) {
+function calculateNativeInputs({ projectRoot, platform, runOptions = {}, memoPath }) {
   const hash = crypto.createHash("sha256");
   const configuration = runOptions.configuration || runOptions.variant || "Debug";
   const contents = contentHasher(memoPath);
+  const digests = {};
   hash.update(`sim-fleet-native-v2\0${platform}\0${configuration}\0${process.arch}\0${xcodeIdentity(runOptions.developerDirectory)}\0`);
   for (const { key, absolute } of nativeInputEntries(projectRoot, platform)) {
     const reduced = reducedInputContents(key, absolute);
+    const digest = reduced ? sha256(reduced) : contents.hash(absolute);
+    digests[key] = digest;
     hash.update(key);
     hash.update("\0");
-    hash.update(reduced ? sha256(reduced) : contents.hash(absolute));
+    hash.update(digest);
     hash.update("\0");
   }
   contents.save();
-  return hash.digest("hex");
+  return { fingerprint: hash.digest("hex"), digests };
+}
+
+function calculateNativeFingerprint(options) {
+  return calculateNativeInputs(options).fingerprint;
+}
+
+// A build may only add files inside dependencies (pod prepare scripts and
+// downloads); any change to an input that existed before means an edit.
+function onlyAddsDependencyFiles(digestsBefore, digestsAfter) {
+  for (const [key, digest] of Object.entries(digestsBefore)) {
+    if (digestsAfter[key] !== digest) return false;
+  }
+  return Object.keys(digestsAfter)
+    .filter((key) => !(key in digestsBefore))
+    .every((key) => key.startsWith("node_modules/"));
 }
 
 module.exports = {
   calculateNativeFingerprint,
+  calculateNativeInputs,
+  onlyAddsDependencyFiles,
   nativeInputEntries,
   nativeInputFiles,
   readProjectConfig,

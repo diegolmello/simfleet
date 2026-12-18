@@ -20,6 +20,8 @@ import { run } from "./system";
 const require = createRequire(import.meta.url);
 const provider = require("./local-build-cache.cjs") as {
   calculateFingerprintHash: (context: NativeContext) => Promise<string>;
+  calculateFingerprintInputs: (context: NativeContext) => Promise<NativeInputs>;
+  recordBuildCreatedFiles: (context: NativeContext, inputsBeforeBuild: NativeInputs) => Promise<string | null>;
   resolveBuildCache: (
     context: NativeContext,
     options?: { rebuild?: boolean },
@@ -34,6 +36,8 @@ const provider = require("./local-build-cache.cjs") as {
 };
 
 export type NativePlatform = "ios" | "android";
+
+type NativeInputs = { fingerprint: string; digests: Record<string, string> };
 
 type NativeContext = {
   platform: NativePlatform;
@@ -469,6 +473,7 @@ async function buildNativeShell(
   };
   const cacheResult = await provider.resolveBuildCache(context, { rebuild });
   if (cacheResult) return cacheResult;
+  const inputsBeforeBuild = await provider.calculateFingerprintInputs(context);
   const environment = {
     ...process.env,
     ...xcodeEnvironment(context.runOptions.developerDirectory),
@@ -493,6 +498,7 @@ async function buildNativeShell(
   } finally {
     fs.closeSync(log);
   }
+  await provider.recordBuildCreatedFiles(context, inputsBeforeBuild).catch(() => null);
   const artifactPath = provider._testing.cachedApp(provider._testing.entryDirectory(context));
   if (!artifactPath) {
     throw new Error(
