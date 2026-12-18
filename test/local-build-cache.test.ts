@@ -497,6 +497,8 @@ describe("native fingerprint inputs", () => {
       fingerprintHash: "same",
     });
 
+    const projectCache = {} as CacheOptions;
+
     const mainFingerprint = await fingerprint(main, cache);
     const worktreeFingerprint = await fingerprint(worktree, cache);
     writeFile(worktree, "sdk/Native.m", "@implementation Native - (void)edit {} @end\n");
@@ -504,12 +506,58 @@ describe("native fingerprint inputs", () => {
 
     expect(worktreeFingerprint).toBe(mainFingerprint);
     expect(afterDeclaredInputEdit).not.toBe(worktreeFingerprint);
-    expect(provider._testing.entryDirectory(context(worktree), {} as CacheOptions)).toBe(
-      provider._testing.entryDirectory(context(main), {} as CacheOptions),
+    expect(provider._testing.entryDirectory(context(worktree), projectCache)).toBe(
+      provider._testing.entryDirectory(context(main), projectCache),
     );
-    expect(provider._testing.entryDirectory(context(main), {} as CacheOptions)).toContain(
+    expect(provider._testing.entryDirectory(context(main), projectCache)).toContain(
       `${path.sep}fixture-app Sim Fleet${path.sep}`,
     );
+  });
+
+  test("a GIT_DIR set by a calling hook does not redirect the main checkout lookup", () => {
+    const main = project();
+    const worktree = path.join(temporaryDirectory("fleet-fingerprint-worktree-"), "feature");
+    execFileSync("git", ["-C", main, "worktree", "add", "-q", "--detach", worktree]);
+    const unrelated = project();
+    const fingerprintModule = path.resolve(import.meta.dir, "../src/native-fingerprint.cjs");
+
+    const resolvedMain = execFileSync(
+      process.execPath,
+      ["-e", `console.log(require(${JSON.stringify(fingerprintModule)}).mainCheckoutFor(${JSON.stringify(worktree)}))`],
+      { encoding: "utf8", env: { ...process.env, GIT_DIR: path.join(unrelated, ".git") } },
+    ).trim();
+
+    expect(fs.realpathSync(resolvedMain)).toBe(fs.realpathSync(main));
+  });
+
+  test("a dependency's native folder counts under the casing its files list uses", async () => {
+    const root = project({ "react-native-reanimated": "4.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const packageRoot = "node_modules/react-native-reanimated";
+    writeFile(
+      root,
+      `${packageRoot}/package.json`,
+      JSON.stringify({ name: "react-native-reanimated", files: ["apple/", "Common/"] }),
+    );
+    writeFile(root, `${packageRoot}/Common/cpp/Reanimated.cpp`, "int reanimated = 1;\n");
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, `${packageRoot}/Common/cpp/Reanimated.cpp`, "int reanimated = 2;\n");
+
+    expect(await fingerprint(root, cache)).not.toBe(before);
+  });
+
+  test("a files list it cannot read keeps every native file of the dependency", async () => {
+    const root = project({ "react-native-camera": "1.0.0" });
+    const cache = temporaryDirectory("fleet-fingerprint-cache-");
+    const packageRoot = "node_modules/react-native-camera";
+    writeFile(root, `${packageRoot}/package.json`, JSON.stringify({ name: "react-native-camera", files: [{}] }));
+    writeFile(root, `${packageRoot}/ios/Camera.m`, "@implementation Camera @end\n");
+
+    const before = await fingerprint(root, cache);
+    writeFile(root, `${packageRoot}/ios/Camera.m`, "@implementation Camera - (void)edit {} @end\n");
+
+    expect(await fingerprint(root, cache)).not.toBe(before);
   });
 
   test("identical projects with different mtimes share one fingerprint", async () => {

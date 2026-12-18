@@ -59,7 +59,11 @@ All notable changes to this project are documented here. The format follows
   turn the next `native ensure` in that worktree into a rebuild.
 - A linked worktree without its own `.sim-fleet/project.json` reads its main checkout's copy for the
   native fingerprint and cache. Before, it fell back to the generic `Sim Fleet` cache and the default
-  fingerprint inputs, so it never reused builds from the main checkout or the project's cache.
+  fingerprint inputs, so it never reused builds from the main checkout or the project's cache. The
+  main-checkout lookup ignores a `GIT_DIR` inherited from a calling git hook.
+- A dependency's native folder whose name differs in case from simfleet's list, such as
+  react-native-reanimated's `Common/`, is hashed under its on-disk name, and a `files` list simfleet
+  cannot read keeps every native file of the package.
 - `lane down` stops the agent-device daemon that ran in the lane's state directory
   (`agent-device daemon stop --state-dir`) before it deletes that directory; before, the daemon kept
   running with no lane and no state directory. When the daemon cannot be stopped, the directory stays,

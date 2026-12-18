@@ -26,17 +26,33 @@ const MEMO_ENTRY_LIMIT = 100_000;
 const DEFAULT_EXPO_LOCAL_MODULES_DIRECTORY = "modules";
 const LOCAL_MODULE_MANIFESTS = ["expo-module.config.json", "package.json"];
 
-function mainCheckoutFor(projectRoot) {
+const mainCheckouts = new Map();
+
+function environmentWithoutGitOverrides() {
+  const environment = { ...process.env };
+  delete environment.GIT_DIR;
+  delete environment.GIT_WORK_TREE;
+  delete environment.GIT_COMMON_DIR;
+  return environment;
+}
+
+function readMainCheckout(directory) {
   try {
     const commonDirectory = execFileSync(
       "git",
-      ["-C", projectRoot, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }
+      ["-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: environmentWithoutGitOverrides() }
     ).trim();
     return path.basename(commonDirectory) === ".git" ? path.dirname(commonDirectory) : null;
   } catch {
     return null;
   }
+}
+
+function mainCheckoutFor(directory) {
+  const resolved = path.resolve(directory);
+  if (!mainCheckouts.has(resolved)) mainCheckouts.set(resolved, readMainCheckout(resolved));
+  return mainCheckouts.get(resolved);
 }
 
 // The project config is usually kept out of git, so a linked worktree reads
@@ -130,13 +146,14 @@ function nativeInputFiles(projectRoot, platform) {
     ...inputs.localNativeDirectories.flatMap((directory) => walkFiles(projectRoot, directory)),
     ...platformFiles(projectRoot, platform),
   ];
-  return [...new Set(candidates)].filter((relative) => projectInputPath(projectRoot, relative) !== null).sort();
+  return [...new Set(candidates)].filter((relative) => isFile(path.join(projectRoot, relative))).sort();
 }
 
-function projectInputPath(projectRoot, relative) {
-  if (relative === PROJECT_CONFIG_FILE) return projectConfigPath(projectRoot);
-  const absolute = path.join(projectRoot, relative);
-  return isFile(absolute) ? absolute : null;
+function sharedProjectConfigEntry(projectRoot, projectFiles) {
+  if (projectFiles.includes(PROJECT_CONFIG_FILE)) return [];
+  if (!fingerprintInputs(projectRoot).rootFiles.includes(PROJECT_CONFIG_FILE)) return [];
+  const shared = projectConfigPath(projectRoot);
+  return shared ? [{ key: PROJECT_CONFIG_FILE, absolute: shared }] : [];
 }
 
 function dependencyNames(projectRoot) {
@@ -147,7 +164,7 @@ function dependencyNames(projectRoot) {
 }
 
 function matchesFilesPattern(relative, pattern) {
-  const normalized = pattern.replace(/^\.?\//, "").replace(/\/+$/, "");
+  const normalized = pattern.replace(/^\.?\//, "").replace(/(\/\*\*)?\/*$/, "");
   return (
     relative === normalized ||
     relative.startsWith(`${normalized}/`) ||
@@ -156,8 +173,8 @@ function matchesFilesPattern(relative, pattern) {
   );
 }
 
-// Install and pod prepare scripts download binaries into a package during the
-// first build; the lockfile already pins them, so only published files count.
+// Install and pod prepare scripts can download binaries into a package during
+// the first build, so only the files a package publishes count.
 function publishedFileFilter(packageRoot) {
   const isInstalledPackage = packageRoot.split(path.sep).includes("node_modules");
   let files;
@@ -166,7 +183,11 @@ function publishedFileFilter(packageRoot) {
   } catch {
     files = undefined;
   }
-  if (!isInstalledPackage || !Array.isArray(files)) return () => true;
+  const isReadableFilesList =
+    Array.isArray(files) && files.every((pattern) => typeof pattern === "string");
+  if (!isInstalledPackage || !isReadableFilesList || typeof path.matchesGlob !== "function") {
+    return () => true;
+  }
   return (relative) => {
     const posixRelative = relative.split(path.sep).join("/");
     let published = false;
@@ -178,15 +199,26 @@ function publishedFileFilter(packageRoot) {
   };
 }
 
+function directoriesAsNamedOnDisk(root, wantedNames) {
+  const wanted = new Set(wantedNames.map((name) => name.toLowerCase()));
+  return fs
+    .readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && wanted.has(entry.name.toLowerCase()))
+    .map((entry) => entry.name)
+    .sort();
+}
+
 function dependencyNativeFiles(projectRoot, name) {
   let packageRoot;
   try {
     packageRoot = fs.realpathSync(path.join(projectRoot, "node_modules", name));
     const podspecs = fs.readdirSync(packageRoot).filter((entry) => entry.endsWith(".podspec"));
-    const directories =
+    const directories = directoriesAsNamedOnDisk(
+      packageRoot,
       name === "react-native"
         ? [...DEPENDENCY_NATIVE_DIRECTORIES, ...REACT_NATIVE_NATIVE_DIRECTORIES]
-        : DEPENDENCY_NATIVE_DIRECTORIES;
+        : DEPENDENCY_NATIVE_DIRECTORIES
+    );
     const isPublished = publishedFileFilter(packageRoot);
     return [...podspecs, ...directories.flatMap((directory) => walkFiles(packageRoot, directory))]
       .filter((relative) => !JAVASCRIPT_EXTENSIONS.has(path.extname(relative)) && isPublished(relative))
@@ -264,10 +296,10 @@ function nativeInputEntries(projectRoot, platform) {
   const projectFiles = [
     ...new Set([...nativeInputFiles(projectRoot, platform), ...expoLocalModuleFiles(projectRoot, platform)]),
   ];
-  const projectEntries = projectFiles.map((relative) => ({
-    key: relative,
-    absolute: projectInputPath(projectRoot, relative),
-  }));
+  const projectEntries = [
+    ...projectFiles.map((relative) => ({ key: relative, absolute: path.join(projectRoot, relative) })),
+    ...sharedProjectConfigEntry(projectRoot, projectFiles),
+  ];
   const dependencyEntries = dependencyNames(projectRoot).flatMap((name) =>
     dependencyNativeFiles(projectRoot, name)
   );
@@ -373,6 +405,7 @@ function calculateNativeFingerprint({ projectRoot, platform, runOptions = {}, me
 
 module.exports = {
   calculateNativeFingerprint,
+  mainCheckoutFor,
   nativeInputEntries,
   nativeInputFiles,
   readProjectConfig,
