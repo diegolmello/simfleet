@@ -18,7 +18,25 @@ describe("lane up arguments", () => {
       stock: false,
       tablet: false,
       shellExport: false,
+      metroEnv: {},
     });
+  });
+
+  test("collect repeated --env pairs for the lane's Metro without taking them as positionals", () => {
+    expect(
+      parseLaneUpArgs(["ios", "--env", "RUNNING_E2E_TESTS=true", "staging", "--env", "A=1"]),
+    ).toMatchObject({
+      platform: "ios",
+      environment: "staging",
+      metroEnv: { RUNNING_E2E_TESTS: "true", A: "1" },
+    });
+  });
+
+  test("refuse --env without a value or with an invalid pair", () => {
+    expect(() => parseLaneUpArgs(["--env"])).toThrow(UsageError);
+    expect(() => parseLaneUpArgs(["--env", "--stock"])).toThrow("--env needs a value");
+    expect(() => parseLaneUpArgs(["--env", "RUNNING_E2E_TESTS"])).toThrow(UsageError);
+    expect(() => parseLaneUpArgs(["--env", "BAD-NAME=1"])).toThrow("not an environment variable name");
   });
 
   test("take the device from --device anywhere on the line", () => {
