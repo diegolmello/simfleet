@@ -56,9 +56,11 @@ All notable changes to this project are documented here. The format follows
 - The lane pools in `project.json` (`lanes.*`) take effect on the next `lane up` without restarting
   the server; the server re-reads them on every lane pick, unattended-shutdown sweep and auto-slim
   pass. A device removed from a pool keeps the lane holding it until `lane down`, and auto-slim leaves
-  alone any device a stock or tablet lane holds. A `project.json` that does not parse, or whose
-  `lanes` are not lists of device names, keeps the last valid pools and logs one warning; at startup
-  such `lanes` stop the server with an error naming the bad pool.
+  alone any device a stock or tablet lane holds; the dashboard shows why auto-slim skips a device. A
+  `project.json` that does not parse, has no `lanes`, or has a pool that is not a list of device
+  names keeps the last valid pools and logs one warning; `"lanes": {}` empties every pool. At
+  startup a bad pool stops the server with an error naming it. Keys under `lanes` other than the six
+  pools, such as `_comment`, are ignored.
 - A worktree's first native build no longer forces a second one. A build can add files inside
   dependencies, such as the xcframeworks `react-native-audio-api`'s pod prepare script downloads, which
   changes the worktree's fingerprint. After a build, `native ensure` hashes the native inputs again; if

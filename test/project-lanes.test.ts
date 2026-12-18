@@ -55,12 +55,34 @@ describe("project lane pools", () => {
     ["has a pool that is not a list", JSON.stringify({ schemaVersion: 1, lanes: { iosSimulators: {} } })],
     ["has a pool that is a string", JSON.stringify({ schemaVersion: 1, lanes: { iosSimulators: "iPhone 17" } })],
     ["has lanes that are a list", JSON.stringify({ schemaVersion: 1, lanes: ["iPhone 17"] })],
+    ["has a pool with a non-string entry", JSON.stringify({ schemaVersion: 1, lanes: { iosSimulators: [null] } })],
+    ["declares no lanes", JSON.stringify({ schemaVersion: 1 })],
+    ["has null lanes", JSON.stringify({ schemaVersion: 1, lanes: null })],
   ])("a project.json that %s keeps the last valid pools", (_case, contents) => {
     const projectRoot = projectWithLanes(stockPool);
     const readLanes = projectLanesReader(projectRoot, undefined);
     readLanes();
 
     writeProjectFile(projectRoot, contents);
+
+    expect(readLanes()).toEqual(stockPool);
+  });
+
+  test("empty lanes empty every pool", () => {
+    const projectRoot = projectWithLanes(stockPool);
+    const readLanes = projectLanesReader(projectRoot, undefined);
+    readLanes();
+
+    writeLanes(projectRoot, {});
+
+    expect(readLanes()).toEqual({});
+  });
+
+  test("keys under lanes that name no pool are ignored", () => {
+    const projectRoot = projectWithLanes(stockPool);
+    const readLanes = projectLanesReader(projectRoot, undefined);
+
+    writeLanes(projectRoot, { ...stockPool, _comment: "stock pools are for push tests" });
 
     expect(readLanes()).toEqual(stockPool);
   });

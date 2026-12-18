@@ -136,17 +136,30 @@ function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
 
+const LANE_POOL_NAMES: readonly (keyof LanesConfig)[] = [
+  "iosSimulators",
+  "iosStockSimulators",
+  "iosTabletSimulators",
+  "androidAvds",
+  "androidStockAvds",
+  "androidTabletAvds",
+];
+
 function parseLanes(lanes: unknown, projectConfigPath: string): LanesConfig | undefined {
-  if (lanes === undefined) return undefined;
-  if (typeof lanes !== "object" || lanes === null || Array.isArray(lanes)) {
+  if (lanes === undefined || lanes === null) return undefined;
+  if (typeof lanes !== "object" || Array.isArray(lanes)) {
     throw new Error(`lanes in ${projectConfigPath} must be an object of device name lists`);
   }
-  for (const [pool, deviceNames] of Object.entries(lanes)) {
+  const pools: LanesConfig = {};
+  for (const pool of LANE_POOL_NAMES) {
+    const deviceNames = (lanes as Record<string, unknown>)[pool];
+    if (deviceNames === undefined) continue;
     if (!isStringList(deviceNames)) {
       throw new Error(`lanes.${pool} in ${projectConfigPath} must be a list of device names`);
     }
+    pools[pool] = deviceNames;
   }
-  return lanes as LanesConfig;
+  return pools;
 }
 
 function readProjectConfigFile(projectConfigPath: string): ProjectConfigFile {
@@ -155,7 +168,7 @@ function readProjectConfigFile(projectConfigPath: string): ProjectConfigFile {
     throw new Error(`Unsupported simulator fleet project schema in ${projectConfigPath}`);
   }
   const config = parsed as ProjectConfigFile;
-  return { ...config, lanes: parseLanes(config.lanes as unknown, projectConfigPath) };
+  return { ...config, lanes: parseLanes(config.lanes, projectConfigPath) };
 }
 
 export function loadProjectConfig(projectRoot: string): ProjectConfigFile {
@@ -197,7 +210,9 @@ export function projectLanesReader(
   let lastReadFailed = false;
   return () => {
     try {
-      lastValidLanes = readProjectConfigFile(projectConfigPath).lanes;
+      const lanes = readProjectConfigFile(projectConfigPath).lanes;
+      if (!lanes) throw new Error("it declares no lanes; write \"lanes\": {} to empty every pool");
+      lastValidLanes = lanes;
       lastReadFailed = false;
     } catch (error) {
       if (!lastReadFailed) {
