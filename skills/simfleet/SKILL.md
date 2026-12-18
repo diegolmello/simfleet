@@ -136,8 +136,8 @@ iPad or Android tablet (always stock). Slim, stock, and tablet devices are separ
 `androidAvds`, `androidStockAvds`, `androidTabletAvds`); a lane never converts one into another, and an
 explicit `deviceId` must be in the pool for the flags you pass. The server re-reads these pools on
 every `lane up`, so a device added to the main checkout's project.json counts at once, with no
-server restart; one removed while a lane holds it stays with that lane until `lane down`. If a feature fails only on a slim
-device, re-check on a `--stock` lane before calling it an app bug.
+server restart; one removed while a lane holds it stays with that lane until `lane down`. If a
+feature fails only on a slim device, re-check on a `--stock` lane before calling it an app bug.
 
 Fleet devices keep whatever the previous session left, so before handing a device out `lane up`
 checks it and repairs what it can, and reports both in `health` (`repaired`, `causes`, `skipped`):

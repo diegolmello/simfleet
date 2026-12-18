@@ -2437,9 +2437,6 @@ async function autoSlimTick(): Promise<void> {
   if (autoSlimRunning) return;
   autoSlimRunning = true;
   try {
-    const optedOut = new Set(slimOptOuts().map((entry) => entry.deviceId));
-    const stockPool = stockPoolMembers(projectLanes());
-    const heldByStockLane = stockLaneDeviceIds(activeLanes());
     const processes = await getProcesses();
     const [simulators, simSlim, emulators, toolchain] = await Promise.all([
       getSimulators(processes),
@@ -2447,6 +2444,9 @@ async function autoSlimTick(): Promise<void> {
       getEmulators(processes).catch(() => []),
       getAndroidToolchain(),
     ]);
+    const optedOut = new Set(slimOptOuts().map((entry) => entry.deviceId));
+    const stockPool = stockPoolMembers(projectLanes());
+    const heldByStockLane = stockLaneDeviceIds(loadState().sessions);
     const report: AutoSlimEntry[] = [];
 
     for (const simulator of simulators) {
