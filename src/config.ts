@@ -164,11 +164,10 @@ function parseLanes(lanes: unknown, projectConfigPath: string): LanesConfig | un
 }
 
 function readProjectConfigFile(projectConfigPath: string): ProjectConfigFile {
-  const parsed: unknown = JSON.parse(fs.readFileSync(projectConfigPath, "utf8"));
-  if ((parsed as { schemaVersion?: unknown } | null)?.schemaVersion !== 1) {
+  const config = JSON.parse(fs.readFileSync(projectConfigPath, "utf8")) as ProjectConfigFile | null;
+  if (config?.schemaVersion !== 1) {
     throw new Error(`Unsupported simulator fleet project schema in ${projectConfigPath}`);
   }
-  const config = parsed as ProjectConfigFile;
   return { ...config, lanes: parseLanes(config.lanes, projectConfigPath) };
 }
 
@@ -235,8 +234,9 @@ export function projectLanesReader(
 
 export const PROJECT_ROOT = resolveProjectRoot(process.env.SIM_FLEET_PROJECT_ROOT || process.cwd());
 const projectConfig = loadProjectConfig(PROJECT_ROOT);
-export const PROJECT_CONFIG: Omit<ProjectConfigFile, "lanes"> = projectConfig;
-export const projectLanes = projectLanesReader(PROJECT_ROOT, projectConfig.lanes);
+const { lanes: startupLanes, ...projectConfigWithoutLanes } = projectConfig;
+export const PROJECT_CONFIG = projectConfigWithoutLanes;
+export const projectLanes = projectLanesReader(PROJECT_ROOT, startupLanes);
 export const FRAMEWORK: Framework = projectConfig.framework || "expo";
 
 /**

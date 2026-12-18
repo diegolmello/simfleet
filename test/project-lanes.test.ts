@@ -186,7 +186,7 @@ describe("why auto-slim keeps a device stock", () => {
   };
 
   test.each([
-    [{ id: "POOL-UDID", name: "iPhone 17 (simfleet stock 1)" }, "in a stock lane pool"],
+    [{ id: "POOL-UDID", name: "iPhone 17 (simfleet stock 1)" }, "in a stock or tablet lane pool"],
     [{ id: "HELD-UDID", name: "iPhone 17" }, "held by a stock lane"],
     [{ id: "OPTED-OUT-UDID", name: "iPhone 17" }, "restored or booted stock on request, until slimmed again"],
     [{ id: "OTHER-UDID", name: "iPhone 17" }, null],
