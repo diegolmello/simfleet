@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { controls, sameAgent, type AgentIdentity } from "./identity";
-import type { ProjectConfigFile } from "./config";
+import type { LanesConfig } from "./config";
 import {
   sessionPlatform,
   type DevicePlatform,
@@ -13,8 +13,6 @@ export type LaneDeviceCandidate = { id: string; name: string; state: string; run
 export type LaneKind = "slim" | "stock" | "tablet";
 
 export const LANE_KINDS: readonly LaneKind[] = ["slim", "stock", "tablet"];
-
-type LanesConfig = NonNullable<ProjectConfigFile["lanes"]>;
 
 export const LANE_POOL_KEYS: Record<DevicePlatform, Record<LaneKind, keyof LanesConfig>> = {
   ios: { slim: "iosSimulators", stock: "iosStockSimulators", tablet: "iosTabletSimulators" },
@@ -49,6 +47,10 @@ export function poolKindOf(
   deviceName: string,
 ): LaneKind | null {
   return LANE_KINDS.find((kind) => lanePool(lanes, platform, kind)?.includes(deviceName)) ?? null;
+}
+
+export function stockLaneDeviceIds(activeLanes: FleetSession[]): Set<string> {
+  return new Set(activeLanes.filter((lane) => lane.stock).map((lane) => lane.simulatorUdid));
 }
 
 export function stockPoolMembers(lanes: LanesConfig | undefined): Set<string> {

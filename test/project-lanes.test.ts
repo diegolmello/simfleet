@@ -1,66 +1,109 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { projectLanesReader, type LanesConfig } from "../src/config";
-import { lanePoolCandidates } from "../src/lanes";
+import { stockLaneDeviceIds } from "../src/lanes";
+import type { FleetSession } from "../src/state";
 
 const projectRoots: string[] = [];
+let warn: ReturnType<typeof spyOn>;
 
-function projectWithLanes(lanes: LanesConfig): string {
-  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet-lanes-"));
-  projectRoots.push(projectRoot);
-  writeProjectFile(projectRoot, JSON.stringify({ schemaVersion: 1, lanes }));
-  return projectRoot;
-}
+beforeEach(() => {
+  warn = spyOn(console, "warn").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  warn.mockRestore();
+  for (const projectRoot of projectRoots.splice(0)) fs.rmSync(projectRoot, { recursive: true });
+});
 
 function writeProjectFile(projectRoot: string, contents: string): void {
   fs.mkdirSync(path.join(projectRoot, ".sim-fleet"), { recursive: true });
   fs.writeFileSync(path.join(projectRoot, ".sim-fleet", "project.json"), contents);
 }
 
-afterEach(() => {
-  for (const projectRoot of projectRoots.splice(0)) fs.rmSync(projectRoot, { recursive: true });
-});
+function writeLanes(projectRoot: string, lanes: unknown): void {
+  writeProjectFile(projectRoot, JSON.stringify({ schemaVersion: 1, lanes }));
+}
 
-const installed = [
-  { id: "STOCK-1", name: "iPhone 17 (simfleet stock 1)", state: "Shutdown" },
-  { id: "STOCK-2", name: "iPhone 17 iOS 26 (simfleet stock 1)", state: "Shutdown" },
-];
+function projectWithLanes(lanes: LanesConfig): string {
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet-lanes-"));
+  projectRoots.push(projectRoot);
+  writeLanes(projectRoot, lanes);
+  return projectRoot;
+}
+
+const stockPool = { iosStockSimulators: ["iPhone 17 (simfleet stock 1)"] };
 
 describe("project lane pools", () => {
-  test("a device added to a pool in project.json is a candidate on the next read", () => {
-    const projectRoot = projectWithLanes({ iosStockSimulators: ["iPhone 17 (simfleet stock 1)"] });
+  test("an edit to a pool shows on the next read", () => {
+    const projectRoot = projectWithLanes(stockPool);
     const readLanes = projectLanesReader(projectRoot, undefined);
-    expect(lanePoolCandidates(installed, readLanes(), "ios", "stock").map((device) => device.id)).toEqual([
-      "STOCK-1",
-    ]);
+    expect(readLanes()).toEqual(stockPool);
 
-    writeProjectFile(
-      projectRoot,
-      JSON.stringify({
-        schemaVersion: 1,
-        lanes: { iosStockSimulators: ["iPhone 17 (simfleet stock 1)", "iPhone 17 iOS 26 (simfleet stock 1)"] },
-      }),
-    );
+    const grown = { iosStockSimulators: [...stockPool.iosStockSimulators, "iPhone 17 iOS 26 (simfleet stock 1)"] };
+    writeLanes(projectRoot, grown);
 
-    expect(lanePoolCandidates(installed, readLanes(), "ios", "stock").map((device) => device.id)).toEqual([
-      "STOCK-1",
-      "STOCK-2",
-    ]);
+    expect(readLanes()).toEqual(grown);
   });
 
-  test("a project.json that does not parse keeps the last pools that did", () => {
-    const lanes = { iosStockSimulators: ["iPhone 17 (simfleet stock 1)"] };
-    const projectRoot = projectWithLanes(lanes);
+  test.each([
+    ["does not parse", '{ "schemaVersion": 1, "lanes": {'],
+    ["is null", "null"],
+    ["has another schema version", JSON.stringify({ schemaVersion: 2, lanes: {} })],
+    ["has a pool that is not a list", JSON.stringify({ schemaVersion: 1, lanes: { iosSimulators: {} } })],
+    ["has a pool that is a string", JSON.stringify({ schemaVersion: 1, lanes: { iosSimulators: "iPhone 17" } })],
+    ["has lanes that are a list", JSON.stringify({ schemaVersion: 1, lanes: ["iPhone 17"] })],
+  ])("a project.json that %s keeps the last valid pools", (_case, contents) => {
+    const projectRoot = projectWithLanes(stockPool);
     const readLanes = projectLanesReader(projectRoot, undefined);
-    expect(readLanes()).toEqual(lanes);
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    readLanes();
 
-    writeProjectFile(projectRoot, '{ "schemaVersion": 1, "lanes": {');
+    writeProjectFile(projectRoot, contents);
 
-    expect(readLanes()).toEqual(lanes);
+    expect(readLanes()).toEqual(stockPool);
+  });
+
+  test("a missing project.json keeps the last valid pools", () => {
+    const projectRoot = projectWithLanes(stockPool);
+    const readLanes = projectLanesReader(projectRoot, undefined);
+    readLanes();
+
+    fs.rmSync(path.join(projectRoot, ".sim-fleet", "project.json"));
+
+    expect(readLanes()).toEqual(stockPool);
+  });
+
+  test("a broken project.json warns once until it is valid again", () => {
+    const projectRoot = projectWithLanes(stockPool);
+    const readLanes = projectLanesReader(projectRoot, undefined);
+
+    writeProjectFile(projectRoot, "{");
+    readLanes();
+    readLanes();
     expect(warn).toHaveBeenCalledTimes(1);
-    warn.mockRestore();
+
+    writeLanes(projectRoot, stockPool);
+    readLanes();
+    writeProjectFile(projectRoot, "{");
+    readLanes();
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("devices held by stock lanes", () => {
+  function lane(simulatorUdid: string, kind: { stock?: boolean; tablet?: boolean }): FleetSession {
+    return { simulatorUdid, ...kind } as FleetSession;
+  }
+
+  test("lists the devices of stock and tablet lanes, not slim ones", () => {
+    const held = stockLaneDeviceIds([
+      lane("STOCK-UDID", { stock: true }),
+      lane("Pixel_Tablet_API_36_Stock", { stock: true, tablet: true }),
+      lane("SLIM-UDID", {}),
+    ]);
+
+    expect([...held].sort()).toEqual(["Pixel_Tablet_API_36_Stock", "STOCK-UDID"]);
   });
 });
