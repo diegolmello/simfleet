@@ -8,9 +8,10 @@ and that when a native build *is* needed, it happens exactly once no matter how 
 
 ## How it works
 
-1. **Fingerprint.** simfleet hashes the native inputs of a worktree and excludes application JavaScript: `app.config.js`/`app.json`, dependency declarations in `package.json` (scripts and metadata are ignored), the lockfile, `react-native.config.js`, the `plugins`, `patches`, and `firebase` directories, plus any `nativeFingerprint` paths you declare. The platform, build configuration, CPU architecture, and Xcode version are part of the hash. From the project config only `projectName`, `nativeAuth`, and `nativeShells` count, so changing ports or Metro env never invalidates a build.
+1. **Fingerprint.** simfleet hashes the native inputs of a worktree and excludes application JavaScript: `app.config.js`/`app.json`, dependency declarations in `package.json` (scripts and metadata are ignored), the lockfile, `react-native.config.js`, the `plugins`, `patches`, and `firebase` directories, plus any `nativeFingerprint` paths you declare. The platform, build configuration, CPU architecture, and Xcode version are part of the hash. From the project config only `projectName`, `nativeAuth`, and `nativeShells` count, so changing ports or Metro env never invalidates a build. Dependency native folders are hashed per platform: iOS reads `ios`, `apple`, `cpp` and `common`, Android reads `android`, `cpp` and `common`, and each skips folders named after the other platform inside them. A linked worktree uses its main checkout's `.sim-fleet/project.json`.
 2. **Look up.** The fingerprint names a cached `.app` in `~/Library/Caches/<cacheDirectoryName>/native`.
 3. **Single-flight.** On a miss, the first caller builds; every concurrent caller waits for that job and reuses the result.
+4. **Build-added files.** After a build, simfleet hashes the inputs again. When the build only added files under `node_modules` (a pod prepare script downloading binaries, for example), the new fingerprint points at the build just stored, so the next `native ensure` in that worktree reuses it.
 
 ```bash
 simfleet native plan <worktree> debug <udid>      # fingerprint, hit/miss, installed state — builds nothing

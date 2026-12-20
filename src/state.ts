@@ -3,6 +3,7 @@ import path from "node:path";
 import { FLEET_CONFIG, type AppEnvironment, type BuildMode } from "./config";
 import type { EndedLane } from "./ended-lanes";
 import type { AgentIdentity } from "./identity";
+import type { MetroEnv } from "./metro-env";
 
 export type DevicePlatform = "ios" | "android";
 
@@ -30,6 +31,8 @@ export type FleetSession = {
   tablet?: boolean;
   projectRoot?: string;
   agentDeviceStateDir?: string;
+  /** Variables this lane adds to its Metro environment, over the project's metro.env. */
+  metroEnv?: MetroEnv;
 };
 
 /**
@@ -110,8 +113,12 @@ export function writeStateFile(directory: string, state: FleetState): void {
   fs.renameSync(temporaryPath, statePath);
 }
 
-export function loadState(): FleetState {
-  return readStateFile(FLEET_CONFIG.stateDirectory) ?? { version: 2, sessions: [] };
+export function loadState(directory = FLEET_CONFIG.stateDirectory): FleetState {
+  const state = readStateFile(directory);
+  if (state) return state;
+  const statePath = path.join(directory, STATE_FILE_NAME);
+  if (fs.existsSync(statePath)) throw new Error(`Cannot read shared fleet state at ${statePath}`);
+  return { version: 2, sessions: [] };
 }
 
 export function sessionPlatform(session: Pick<FleetSession, "platform">): DevicePlatform {

@@ -8,6 +8,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A shared server can run lanes for several repositories. Register additional trusted
+  checkouts with `SIM_FLEET_PROJECT_ROOTS` or `projects.json`. Bare `lane down`
+  now stops only the caller's lanes and its subagents' lanes in the current project.
+
+- `simfleet lane up --env KEY=VALUE` (repeatable) adds variables to that lane's Metro only, on top of
+  the project's `metro.env`, so one agent can run an e2e bundle (`--env RUNNING_E2E_TESTS=true`) while
+  other lanes stay debug. The lane keeps them through `lane switch`; `lane up`, `lane list` and
+  `lane env` show them. Invalid names and the variables simfleet sets for Metro are refused.
+- Every lane's Metro runs with `TMPDIR` under `$TMPDIR/simfleet-metro/<hash of the lane's --env>`, so
+  Metro's transform cache (which leaves inlined environment variables out of its key) is never shared
+  between lanes with different `--env` values, nor with Metro runs outside simfleet. The first lane
+  after upgrading starts with a cold cache.
 - A subagent gets a lane of its own: with `SIMFLEET_SUBAGENT=<name>` set, `lane up` gives it a device
   no other lane holds, even in its parent's worktree, and `lane env`, `launch`, `wait`, `log`, `stop`
   and `open-url` find only its lane; from the parent they take its own lane, then its subagents'. The
@@ -62,9 +74,42 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- `lane down` stops the agent-device daemon that ran in the lane's state directory before it deletes
-  that directory; before, the daemon kept running with no lane and no state directory. The lane reaper
-  also stops any agent-device daemon whose lane has ended.
+- The lane pools in `project.json` (`lanes.*`) take effect on the next `lane up` without restarting
+  the server; the server re-reads them on every lane pick, unattended-shutdown sweep and auto-slim
+  pass. A device removed from a pool keeps the lane holding it until `lane down`, and auto-slim leaves
+  alone any device a stock or tablet lane holds; the dashboard shows why auto-slim skips a device.
+  Adding a device to a pool also takes effect at once for the unattended-shutdown sweep: a simulator
+  or emulator booted by hand with no lane or claim is shut down once it has been idle, and on iOS
+  that covers every simulator with that name. A `project.json` that does not parse, has no `lanes`,
+  or has a pool that is not a list of device names keeps the last valid pools and logs a warning
+  whenever the problem changes. `"lanes": {}` drops every fixed pool: slim lanes then use any device
+  outside a pool, and stock and tablet lanes fail until a pool is set. At startup a bad pool stops
+  the server and every `simfleet` command with an error naming it. Keys under `lanes` other than the
+  six pools are ignored; one starting with `_`, such as `_comment`, is a comment, and any other
+  logs a warning naming it, so a misspelled pool shows up in the server log.
+- A worktree's first native build no longer forces a second one. A build can add files inside
+  dependencies, such as the xcframeworks `react-native-audio-api`'s pod prepare script downloads, which
+  changes the worktree's fingerprint. After a build, `native ensure` hashes the native inputs again; if
+  the build only added files under `node_modules` and changed no existing input, the cache answers the
+  new fingerprint with the build it just stored. Any other difference still rebuilds.
+- A dependency's native code for one platform no longer changes the other platform's fingerprint.
+  iOS hashes a dependency's `ios`, `apple`, `cpp` and `common` folders, Android its `android`, `cpp`
+  and `common` folders, and both skip folders named after the other platform inside them (such as
+  Android binaries an Android build downloads under `common/`). Finder `.DS_Store` files no longer
+  count. Building Android in a worktree, or opening its folders in Finder, no longer turns its next
+  iOS `native ensure` into a rebuild.
+- A linked worktree uses its main checkout's `.sim-fleet/project.json` for the native fingerprint and
+  cache, as the rest of simfleet already does, even when it has a copy of its own. Before, a worktree
+  without one fell back to the generic `Sim Fleet` cache and the default fingerprint inputs, so it
+  never reused builds from the main checkout or the project's cache. The main-checkout lookup ignores
+  `GIT_DIR` and related variables inherited from a calling git hook.
+- A dependency's native folder whose name differs in case from simfleet's list, such as
+  react-native-reanimated's `Common/`, is hashed under its on-disk name. A symlinked native folder
+  counts again, and a native folder that cannot be read no longer drops the dependency's other folders.
+- `lane down` stops the agent-device daemon that ran in the lane's state directory
+  (`agent-device daemon stop --state-dir`) before it deletes that directory; before, the daemon kept
+  running with no lane and no state directory. When the daemon cannot be stopped, the directory stays,
+  and the lane reaper retries every pass on each directory whose lane has ended.
 - `eval "$(simfleet lane up --export)"` and `eval "$(simfleet lane env)"` fail when the command fails:
   it prints `false` on stdout, so the eval returns 1 instead of exporting nothing.
 - The CLI rides out a server restart: it retries a refused connection for up to 30 seconds (reads also

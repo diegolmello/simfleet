@@ -5,6 +5,7 @@ import {
   BUILD_MODES,
   PROJECT_CONFIG_RELATIVE_PATH,
   loadProjectConfig,
+  projectLanesReader,
   renderEnvTemplate,
   resolveProjectRoot,
   xcodeDeveloperDirectory,
@@ -27,6 +28,7 @@ export type Project = {
   name: string;
   config: ProjectConfigFile;
   framework: Framework;
+  readLanes: ReturnType<typeof projectLanesReader>;
   nativeShells: Record<BuildMode, NativeShell>;
   variants: Record<AppEnvironment, Record<BuildMode, Variant>>;
   simslimProfilePath: string | null;
@@ -36,7 +38,11 @@ export type Project = {
   xcodeDeveloperDirectory(): string | null;
 };
 
-export function projectFromConfig(root: string, config: ProjectConfigFile): Project {
+export function projectFromConfig(
+  root: string,
+  config: ProjectConfigFile,
+  readLanes = projectLanesReader(root, config.lanes),
+): Project {
   const nativeShells: Record<BuildMode, NativeShell> = {
     debug: config.nativeShells.debug,
     release: config.nativeShells.release,
@@ -56,6 +62,7 @@ export function projectFromConfig(root: string, config: ProjectConfigFile): Proj
   return {
     root,
     name: config.projectName,
+    readLanes,
     config,
     framework: config.framework || "expo",
     nativeShells,
@@ -163,7 +170,7 @@ export class ProjectRegistry {
     }
     if (loaded && loaded.configMtimeMs === configMtimeMs) return loaded.project;
     try {
-      const project = projectFromConfig(root, this.load(root));
+      const project = projectFromConfig(root, this.load(root), loaded?.project.readLanes);
       this.loadedProjects.set(root, { project, configMtimeMs });
       this.loadErrors.delete(root);
       return project;

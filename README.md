@@ -36,8 +36,8 @@ agents stepping on each other's devices. simfleet turns that into one managed fl
 - **One live dashboard.** Every booted device streams into a browser wall you can drive directly: iOS
   over MJPEG, Android as hardware H.264 through [scrcpy](https://github.com/Genymobile/scrcpy)'s device
   server with real touch down/move/up (15–80 ms input-to-frame on an M-series Mac).
-- **Lanes, not port juggling.** A lane is one worktree on one device with one leased Metro port from the
-  environment's range, on a device from a fixed pool the project lists. Lanes refuse to steal a device,
+- **Lanes, not port juggling.** A lane pairs one worktree with one device from the project's pool.
+  Metro-backed lanes lease a port from the environment's range. Lanes refuse to steal a device,
   worktree, or port, and wait for a pool device to free instead of creating one.
 - **Native builds once.** An Expo `buildCacheProvider` fingerprints native inputs (JS excluded) and
   single-flights misses, so ten agents on JS-only branches share one build, and switching
@@ -148,18 +148,70 @@ Run `simfleet help` for everything. The most used commands:
 | `simfleet emu boot\|slim\|restore\|shutdown <avd> [--window] [--cold] [--stock]` | Android lifecycle |
 | `simfleet sim\|emu ui <id> [x y]` | Accessibility / UIAutomator tree, or a hit test |
 | `simfleet sim\|emu tap\|swipe\|type\|key\|button\|open-url <id> …` | Drive a device |
-| `simfleet lane up [ios\|android] [env] [device] [--stock] [--tablet] [--wait <s>]` | Lease a free pool device and Metro port; waits up to 30 min when the pool is full |
+| `simfleet lane up [ios\|android] [env] [device] [--stock] [--tablet] [--wait <s>]` | Lease a free pool device and, for a Metro-backed lane, a port. Waits up to 30 min when the pool is full |
 | `simfleet lane down <lane-id>` | Return the lane's Metro, port, claim, state dir, and the device it booted |
-| `simfleet lane launch [lane-id] [--wait] [--timeout <s>]` | Open the app on the lane's Metro; `--wait` blocks until the JS bundle loads |
-| `simfleet lane wait [lane-id] [--timeout <s>]` | Block until the app loaded its JS bundle since the latest launch |
-| `simfleet lane open-url\|log\|stop [lane-id]` | Operate a lane; without a lane id, the current worktree's (`--platform ios\|android` when it holds both) |
-| `simfleet native plan\|ensure …` | Inspect or fill the native build cache |
+| `simfleet lane launch [lane-id] [--wait] [--timeout <s>]` | Launch the app. `--wait` waits for the Metro bundle on Metro-backed lanes and for simulator launch on One |
+| `simfleet lane wait [lane-id] [--timeout <s>]` | For Metro-backed lanes, wait for the app to load its JS bundle since the latest launch |
+| `simfleet lane open-url\|log\|stop [lane-id]` | Only Metro lanes support `log`. Commands default to the current worktree's lane (`--platform ios\|android` when it holds both) |
+| `simfleet native plan\|ensure …` | Inspect the build plan or build and install the app |
 | `simfleet claim <device> [note]` · `release <device>` | Hold a device for this agent session |
 | `simfleet worktree create <name> <branch>` | Create a worktree prepared for the fleet |
 | `simfleet init` · `skill install` | Project config and agent skill setup |
 
-Every command is a thin client over the local HTTP API; `GET /api/v1/capabilities` describes it, and
+The CLI uses the local HTTP API. `GET /api/v1/capabilities` describes it, and
 [`skills/simfleet/references/api.md`](skills/simfleet/references/api.md) documents it in full.
+
+### Drive a leased device
+
+From the worktree root, after opening the app on your lane, run one command at a time.
+Replace `ios` with `android` as needed. Use a ref from the latest snapshot or a pair of
+nonnegative integer coordinates. Only presses accept the optional `--settle` flag.
+
+```sh
+simfleet lane device ios snapshot -i
+simfleet lane device ios press @e22 --settle
+simfleet lane device ios press 120 360
+simfleet lane device ios scroll down
+simfleet lane device ios wait stable
+simfleet lane device ios back
+simfleet lane device ios screenshot .scratch/evidence.png
+```
+
+The command requires exactly one active lane owned by the calling session, including its
+subagent name. It never acquires a device. It uses the lane's default agent-device session,
+ignores user and project agent-device configuration, and rejects extra flags. Screenshots
+require a new PNG under `.scratch`. The command creates `.scratch` if needed. Create any
+nested folders first. Symlinks are rejected.
+
+This path uses the fleet at `127.0.0.1:8790`, the standard macOS Application Support state
+layout, and Node and agent-device installed in `/opt/homebrew/bin`. For other setups,
+named sessions or operations, use the usual lane environment, for example
+`eval "$(simfleet lane env --platform ios)" && agent-device open "$SIMFLEET_APP_ID"`.
+
+#### Optional Codex rule
+
+A [Codex prefix rule](https://developers.openai.com/codex/rules/) can allow these commands
+outside the sandbox. Use it only on a trusted single-user host with a trusted local fleet.
+First deploy a reviewed, pinned simfleet release outside all writable worktrees. Use a
+protected launcher with a fixed Bun executable, disabled workspace dotenv and preload
+configuration, and trusted session identity. Verify the launcher, its dependencies, the
+agent-device daemon and the SDK are outside the agent's writable paths. If you cannot
+ensure this, keep per-command approval.
+
+```python
+prefix_rule(
+    pattern = ["/opt/simfleet/bin/simfleet", "lane", "device"],
+    decision = "allow",
+)
+```
+
+Replace the example path with the trusted launcher's absolute path. Invoke that exact path
+directly, without shell or environment prefixes. Never allowlist a checkout, a link into one,
+a bare command name, a shell, Bun or agent-device. The rule covers **every suffix**.
+Review the validator again before upgrading. A press can change device settings or confirm
+a dialog, and captures may contain sensitive content. Ownership depends on caller identity
+and the local server. It cannot protect against a malicious local process or a concurrent
+lane release. Keep the lease until the command exits.
 
 ## Agent skill
 
@@ -203,6 +255,27 @@ for devices booted another way:
 
 Opt a device out with `--stock` on boot, or with `restore`; `slim` opts it back in. Disable auto-slim
 entirely with `SIM_FLEET_AUTO_SLIM=0` or `"autoSlim": false`.
+
+## Serve multiple projects
+
+Start the server in the primary checkout. Register additional trusted repositories
+with absolute paths to their configured checkouts.
+
+```sh
+SIM_FLEET_PROJECT_ROOTS="/work/music:/work/chat" simfleet serve
+```
+
+For a persistent setup, put a JSON array such as `["/work/music", "/work/chat"]`
+in `~/Library/Application Support/simfleet/projects.json` or in
+`$SIM_FLEET_STATE_DIR/projects.json` for an isolated server. The server reads
+both sources at startup. Register each repository once. Its Git worktrees
+share the same project configuration.
+
+Run `simfleet lane up ios` from a worktree of either project. The dashboard
+uses the selected worktree's app and environments. All projects share device
+claims and port reservations. One uses its embedded iOS app without Metro.
+`simfleet lane list` shows the fleet. A bare `simfleet lane down` stops only
+your session's lanes in the current project, including its subagents' lanes.
 
 ## Project configuration
 
@@ -256,7 +329,31 @@ worktrees to their main checkout (override with `SIM_FLEET_PROJECT_ROOT`).
 }
 ```
 
-Only `projectName`, `nativeAuth`, and `nativeShells` feed the native fingerprint, so changing ports,
+### One iOS projects
+
+One builds a simulator app with embedded code. In the project config above, set
+`framework` to `one`, and set both `nativeShells` entries with an empty `scheme`:
+
+```json
+{
+  "framework": "one",
+  "nativeShells": {
+    "debug": { "appName": "My App", "bundleId": "com.example.app", "scheme": "" },
+    "release": { "appName": "My App", "bundleId": "com.example.app", "scheme": "" }
+  }
+}
+```
+
+`appName` identifies the `.app` directory under `.one/native/ios-simulator`. Keep the required
+`environments` port ranges in the config. One has no Metro, so those ranges are unused.
+Start an iOS lane with `simfleet lane up ios`, then run
+`simfleet native ensure <worktreePath> <udid> debug` with the lane's worktree, simulator UDID and mode.
+One always rebuilds with `bun run build:ios` using the lane's environment and installs the app.
+Rerun it after source changes or a SimFleet server restart. The server tracks the installed build in memory. Run
+`simfleet lane launch --wait` to wait for `simctl launch` to succeed. This is an iOS-only flow
+and does not start Metro or wait for a JavaScript bundle.
+
+For cached native builds, only `projectName`, `nativeAuth`, and `nativeShells` from the simfleet config feed the native fingerprint, so changing ports,
 Metro env, or worktree settings never invalidates cached builds.
 
 ### Native build cache
@@ -281,8 +378,8 @@ module.exports = {
 ### Identity model
 
 Bundle identifiers are stable native identities, never worktree identities. Isolation comes from one
-device and one leased Metro port per lane. Environments are selected in JavaScript, so switching
-staging/production never forces a native build. Android lanes are debug-only and reach Metro through
+device per lane. Metro-backed lanes also have one leased port, and select environments at runtime.
+One embeds JavaScript using the lane's environment at build time. Android lanes are debug-only and reach Metro through
 `adb reverse`.
 
 ## Environment variables
@@ -291,7 +388,8 @@ staging/production never forces a native build. Android lanes are debug-only and
 | --- | --- | --- |
 | `SIM_FLEET_UI_PORT` | `8790` | Dashboard and API port (always bound to 127.0.0.1) |
 | `SIM_FLEET_URL` | `http://127.0.0.1:8790` | Where the CLI, tray, and dashboard dev server find the API |
-| `SIM_FLEET_PROJECT_ROOT` | nearest `.sim-fleet` | Project to serve |
+| `SIM_FLEET_PROJECT_ROOT` | nearest `.sim-fleet` | Primary project |
+| `SIM_FLEET_PROJECT_ROOTS` | empty | Additional trusted checkout paths separated by colons |
 | `SIM_FLEET_STATE_DIR` | `~/Library/Application Support/simfleet` | Server state folder; a server with its own folder leaves alone devices it did not boot |
 | `SIM_FLEET_TRAY` | `1` | `0` disables the menu-bar icon |
 | `SIM_FLEET_AUTO_SLIM` | `1` | `0` disables auto-slim |

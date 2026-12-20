@@ -7,7 +7,8 @@ description: Runtime settings for the server, CLI, and tools.
 | --- | --- | --- |
 | `SIM_FLEET_UI_PORT` | `8790` | Dashboard and API port. The server always binds to `127.0.0.1`. |
 | `SIM_FLEET_URL` | `http://127.0.0.1:8790` | Where the CLI, menu-bar icon, and dashboard dev server find the API |
-| `SIM_FLEET_PROJECT_ROOT` | nearest `.sim-fleet` | Project to serve |
+| `SIM_FLEET_PROJECT_ROOT` | nearest `.sim-fleet` | Primary project |
+| `SIM_FLEET_PROJECT_ROOTS` | empty | Additional trusted checkout paths separated by colons |
 | `SIM_FLEET_STATE_DIR` | `~/Library/Application Support/simfleet` | Server state folder. A server with its own folder leaves alone devices it did not boot, so a test server can run beside the shared one |
 | `SIM_FLEET_TRAY` | `1` | `0` disables the menu-bar icon |
 | `SIM_FLEET_AUTO_SLIM` | `1` | `0` disables auto-slim |

@@ -3,9 +3,10 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { FLEET_CONFIG } from "./config";
+import { DEFAULT_PROJECT, FLEET_CONFIG, PROJECTS } from "./config";
 import type { Project } from "./project";
-import type { FleetSession } from "./state";
+import { metroTempDirectory } from "./metro-env";
+import { loadState, sessionPlatform, type FleetSession } from "./state";
 
 type ProcessInfo = {
   pid: number;
@@ -20,7 +21,6 @@ type ProcessInfo = {
 export type WorktreeInfo = {
   path: string;
   branch: string;
-  dirty: boolean;
 };
 
 export type SimulatorInfo = {
@@ -207,7 +207,10 @@ export async function getTopProcesses(processes: ProcessInfo[]) {
 }
 
 const simSlimProfilePath = FLEET_CONFIG.simslimProfilePath;
-const simSlimProfileArgs = simSlimProfilePath ? ["--profile", simSlimProfilePath] : [];
+function simSlimProfileArgs(project: Project): string[] {
+  return project.simslimProfilePath ? ["--profile", project.simslimProfilePath] : [];
+}
+
 let lastSimSlimInventory: SimSlimInventory | null = null;
 
 async function readSimSlimInventory(): Promise<SimSlimInventory> {
@@ -219,12 +222,22 @@ async function readSimSlimInventory(): Promise<SimSlimInventory> {
     ]);
     if (listResult.exitCode !== 0) throw new Error(listResult.stderr || listResult.stdout);
     const devices = JSON.parse(listResult.stdout) as SimSlimDevice[];
+    const lanes = loadState().sessions.filter((lane) => sessionPlatform(lane) === "ios");
     const verifiedDevices = await Promise.all(
       devices.map(async (device) => {
         if (!device.memory || !device.managedDisabled) return device;
+        const lane = lanes.find((session) => session.simulatorUdid === device.udid);
+        let project = DEFAULT_PROJECT;
+        if (lane) {
+          try {
+            project = PROJECTS.forLane(lane);
+          } catch {
+            return device;
+          }
+        }
         const verification = await run(
           "simslim",
-          ["verify", device.udid, ...simSlimProfileArgs, "--json"],
+          ["verify", device.udid, ...simSlimProfileArgs(project), "--json"],
           { timeoutMs: 15_000 },
         );
         if (verification.exitCode !== 0) return { ...device, verified: false };
@@ -293,45 +306,48 @@ async function gitBranch(worktreePath: string): Promise<string> {
   return result.stdout.trim() || "detached";
 }
 
-async function gitDirty(worktreePath: string): Promise<boolean> {
-  const result = await run("git", [
-    "-C",
-    worktreePath,
-    "status",
-    "--porcelain",
-    "--untracked-files=no",
-  ]);
-  return result.stdout.trim().length > 0;
+function parseWorktreeList(porcelain: string): WorktreeInfo[] {
+  return porcelain
+    .split("\n\n")
+    .map((block) => block.split("\n"))
+    .flatMap((lines) => {
+      const worktreeLine = lines.find((line) => line.startsWith("worktree "));
+      if (!worktreeLine) return [];
+      const branchLine = lines.find((line) => line.startsWith("branch "));
+      return [
+        {
+          path: worktreeLine.slice("worktree ".length),
+          branch: branchLine ? branchLine.slice("branch ".length).replace(/^refs\/heads\//, "") : "detached",
+        },
+      ];
+    });
 }
 
 export async function getWorktrees(project: Project): Promise<WorktreeInfo[]> {
   const repoRoot = project.root;
-  const candidates = new Set<string>();
   const listed = await run("git", ["-C", repoRoot, "worktree", "list", "--porcelain"]);
-  for (const line of listed.stdout.split("\n")) {
-    if (line.startsWith("worktree ")) candidates.add(line.slice("worktree ".length));
-  }
+  const worktrees = parseWorktreeList(listed.stdout);
+  const listedPaths = new Set(worktrees.map((worktree) => worktree.path));
 
   // Some projects historically kept checkouts directly under $HOME. Surface
   // those old lanes for migration, but only directories that are Git checkouts.
   const legacyPrefixes = project.config.worktrees?.legacyHomePrefixes || [];
-  for (const entry of legacyPrefixes.length
+  const legacyCheckouts = (legacyPrefixes.length
     ? fs.readdirSync(os.homedir(), { withFileTypes: true })
-    : []) {
-    if (!entry.isDirectory()) continue;
-    if (!legacyPrefixes.some((prefix) => entry.name.startsWith(prefix))) continue;
-    const candidate = path.join(os.homedir(), entry.name);
-    if (fs.existsSync(path.join(candidate, ".git"))) candidates.add(candidate);
-  }
-
-  const worktrees = await Promise.all(
-    [...candidates].map(async (worktreePath) => ({
-      path: worktreePath,
-      branch: await gitBranch(worktreePath),
-      dirty: await gitDirty(worktreePath),
-    })),
+    : []
+  )
+    .filter((entry) => entry.isDirectory())
+    .filter((entry) => legacyPrefixes.some((prefix) => entry.name.startsWith(prefix)))
+    .map((entry) => path.join(os.homedir(), entry.name))
+    .filter((candidate) => !listedPaths.has(candidate))
+    .filter((candidate) => fs.existsSync(path.join(candidate, ".git")));
+  const legacyWorktrees = await Promise.all(
+    legacyCheckouts.map(async (checkout) => ({ path: checkout, branch: await gitBranch(checkout) })),
   );
-  return worktrees.sort((left, right) => left.path.localeCompare(right.path));
+
+  return [...worktrees, ...legacyWorktrees].sort((left, right) =>
+    left.path.localeCompare(right.path),
+  );
 }
 
 export async function getSimulators(processes: ProcessInfo[]): Promise<SimulatorInfo[]> {
@@ -566,6 +582,8 @@ function metroCommand(
 
 export function startMetro(session: FleetSession & { port: number }, project: Project): number {
   const [binary, args] = metroCommand(session, project);
+  const tempDirectory = metroTempDirectory(session.metroEnv);
+  fs.mkdirSync(tempDirectory, { recursive: true });
   const log = fs.openSync(session.logPath, "a");
   const child = spawn(
     binary,
@@ -581,7 +599,9 @@ export function startMetro(session: FleetSession & { port: number }, project: Pr
           mode: session.mode,
           port: session.port,
         }),
+        ...session.metroEnv,
         METRO_PORT: String(session.port),
+        TMPDIR: tempDirectory,
         EXPO_NO_DOTENV: "1",
         EXPO_NO_INTERACTIVE: "1",
         // `expo start --localhost` binds whatever "localhost" resolves to, and
@@ -742,6 +762,7 @@ async function openSimulatorWindow(udid: string): Promise<CommandResult> {
 export async function simulatorAction(
   action: "boot" | "boot-stock" | "shutdown" | "open" | "slim" | "restore",
   udid: string,
+  project: Project = DEFAULT_PROJECT,
 ): Promise<void> {
   let result: CommandResult;
   if (action === "boot-stock") {
@@ -755,14 +776,15 @@ export async function simulatorAction(
   if (action === "open") {
     result = await openSimulatorWindow(udid);
   } else if (action === "slim" || action === "boot") {
+    const profileArgs = simSlimProfileArgs(project);
     const failures: string[] = [];
     for (let attempt = 1; attempt <= 2; attempt += 1) {
-      result = await run("simslim", ["on", udid, ...simSlimProfileArgs], {
+      result = await run("simslim", ["on", udid, ...profileArgs], {
         // Several brand-new devices may be booting concurrently. CoreSimulator can
         // legitimately take more than two minutes without the operation being stuck.
         timeoutMs: 300_000,
       });
-      const verification = await run("simslim", ["verify", udid, ...simSlimProfileArgs, "--json"], {
+      const verification = await run("simslim", ["verify", udid, ...profileArgs, "--json"], {
         timeoutMs: 30_000,
       });
       let verified = false;

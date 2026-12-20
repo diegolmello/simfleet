@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { KEPT_ENDED_LANES } from "./ended-lanes";
-import { readStateFile, writeStateFile, type FleetState } from "./state";
+import { loadState, readStateFile, writeStateFile, type FleetState } from "./state";
 
 export const MIGRATED_MARKER = "MIGRATED";
 
@@ -93,7 +93,7 @@ export function migrateLegacyStateDirectory(
   if (path.resolve(source.directory) === path.resolve(stateDirectory)) {
     return { status: "same-directory" };
   }
-  const current = readStateFile(stateDirectory) ?? { version: 2, sessions: [] };
+  const current = loadState(stateDirectory);
   if (
     fs.existsSync(path.join(source.directory, MIGRATED_MARKER)) ||
     (current.migrations || []).some((migration) => migration.from === source.directory)

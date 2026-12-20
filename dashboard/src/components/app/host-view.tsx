@@ -6,6 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { copyText } from "@/lib/actions";
 import { bytes, shortPath } from "@/lib/format";
 import { fleet } from "@/lib/fleet-store";
+import { worktreeLabel } from "@/lib/projects";
 import { AVDSLIM_INSTALL } from "@/lib/types";
 import { navigate } from "@/lib/ui-store";
 
@@ -106,19 +107,18 @@ export function HostView() {
               return (
                 <li key={worktree.path} className="flex items-center gap-3 py-1.5">
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono font-medium">{worktree.branch}</span>
+                    <span className="block truncate font-mono font-medium">{worktreeLabel(status, worktree)}</span>
                     <span className="block truncate font-mono text-muted-foreground" title={worktree.path}>
                       {shortPath(worktree.path)}
                     </span>
                   </span>
-                  {worktree.dirty ? <span className="rounded-sm bg-caution/14 px-1.5 py-0.5 text-[11px] font-medium text-caution">dirty</span> : null}
                   {lane ? (
                     <button
                       type="button"
                       className="press rounded-sm bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/15 focus-visible:ring-3 focus-visible:ring-ring/60 focus-visible:outline-none"
                       onClick={() => navigate({ view: "devices", focusedId: lane.simulatorUdid })}
                     >
-                      lane {lane.mode === "release" ? "embedded" : `:${lane.port}`}
+                      lane {lane.port === null ? "embedded" : `:${lane.port}`}
                     </button>
                   ) : null}
                 </li>

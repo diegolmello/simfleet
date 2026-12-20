@@ -50,7 +50,7 @@ export function CommandBar() {
           <MonitorIcon className="size-3.5" strokeWidth={2.25} />
         </span>
         <span className="hidden text-sm font-semibold tracking-tight sm:inline">simfleet</span>
-        {status ? <span className="hidden text-sm text-muted-foreground lg:inline">{status.projectName}</span> : null}
+        {status ? <span className="hidden text-sm text-muted-foreground lg:inline">{status.projects && status.projects.length > 1 ? `${status.projects.length} projects` : status.projectName}</span> : null}
       </a>
 
       <nav aria-label="Views" className="flex items-center gap-0.5 sm:ml-1">

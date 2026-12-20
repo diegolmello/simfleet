@@ -1,8 +1,6 @@
-import type { ProjectConfigFile } from "./config";
+import type { LanesConfig } from "./config";
 import { type LaneDeviceCandidate, poolKindOf } from "./lanes";
 import type { DevicePlatform, FleetBoot } from "./state";
-
-type LanesConfig = NonNullable<ProjectConfigFile["lanes"]>;
 
 export type ReapableDevice = { deviceId: string; platform: DevicePlatform };
 

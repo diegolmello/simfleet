@@ -1,5 +1,6 @@
 import path from "node:path";
 import { controls, isSubagent, sameAgent, type AgentIdentity } from "./identity";
+import type { MetroEnv } from "./metro-env";
 import type { DevicePlatform } from "./state";
 
 export type LaneConnection = {
@@ -9,6 +10,7 @@ export type LaneConnection = {
   port: number | null;
   appId: string;
   agentDeviceEnv: Record<string, string>;
+  metroEnv?: MetroEnv;
 };
 
 export function laneShellVariables(lane: LaneConnection): Record<string, string> {
@@ -38,9 +40,14 @@ export type ListedLane = {
   worktreePath: string;
   simulatorUdid: string;
   mode: string;
+  port?: number | null;
   processRunning?: boolean;
   owner?: AgentIdentity;
 };
+
+export function listedLaneIsActive(lane: ListedLane): boolean {
+  return lane.mode === "release" || (lane.mode === "debug" && (lane.port === null || lane.processRunning === true));
+}
 
 function callerLanes(lanes: ListedLane[], caller: AgentIdentity | null): ListedLane[] {
   if (!caller) return lanes;
@@ -60,7 +67,7 @@ export function worktreeLane(
   const inWorktree = lanes.filter(
     (lane) =>
       path.resolve(lane.worktreePath) === worktree &&
-      (lane.mode === "release" || lane.processRunning) &&
+      listedLaneIsActive(lane) &&
       (!platform || (lane.platform ?? "ios") === platform),
   );
   const matches = callerLanes(inWorktree, caller);

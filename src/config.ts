@@ -4,6 +4,9 @@ import { ProjectRegistry, type BundleEnvValues, type Project } from "./project";
 import type { AppEnvironment, BuildMode, Framework, NativeShell, Variant } from "./project-config";
 
 export {
+  LANE_POOL_KEYS,
+  projectLanesReader,
+  type LanesConfig,
   APP_ENVIRONMENTS,
   BUILD_MODES,
   PROJECT_CONFIG_RELATIVE_PATH,
@@ -22,14 +25,19 @@ export {
   type Variant,
 } from "./project-config";
 
-export const projectRegistry = new ProjectRegistry();
+export const PROJECTS = new ProjectRegistry();
 
-export const DEFAULT_PROJECT = projectRegistry.forWorktree(
+export const DEFAULT_PROJECT = PROJECTS.forWorktree(
   process.env.SIM_FLEET_PROJECT_ROOT || process.cwd(),
 );
 
 export const PROJECT_ROOT = DEFAULT_PROJECT.root;
 export const PROJECT_CONFIG = DEFAULT_PROJECT.config;
+
+export function projectLanes(project: Project = DEFAULT_PROJECT) {
+  return project.readLanes();
+}
+
 export const FRAMEWORK: Framework = DEFAULT_PROJECT.framework;
 
 /**

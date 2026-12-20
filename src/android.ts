@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PROJECT_CONFIG, type Variant } from "./config";
+import { DEFAULT_PROJECT, type Variant } from "./config";
 import type { Project } from "./project";
 import { claimedEmulatorConsolePorts, holdingPorts } from "./emulator-ports";
 import type { FleetSession } from "./state";
@@ -538,12 +538,12 @@ export function projectAvdslimArgs(configured: string[] = []): string[] {
   return configured.filter((arg) => !HELP_FLAGS.has(arg));
 }
 
-async function slimAndVerify(avdslim: string, adbPath: string, serial: string): Promise<void> {
+async function slimAndVerify(project: Project, avdslim: string, adbPath: string, serial: string): Promise<void> {
   const failures: string[] = [];
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const result = await run(
       avdslim,
-      ["on", serial, ...projectAvdslimArgs(PROJECT_CONFIG.android?.avdslimArgs)],
+      ["on", serial, ...projectAvdslimArgs(project.config.android?.avdslimArgs)],
       { timeoutMs: 180_000 },
     );
     const state = await readAvdSlimState(adbPath, serial);
@@ -557,6 +557,7 @@ export async function emulatorAction(
   action: EmulatorAction,
   avd: string,
   options: EmulatorActionOptions = {},
+  project: Project = DEFAULT_PROJECT,
 ): Promise<void> {
   await requireInstalledAvd(avd);
   const toolchain = await toolchainOrThrow();
@@ -598,6 +599,7 @@ export async function emulatorAction(
     if (options.stock) return;
     // Already running: slim and verify in place, exactly like a fresh boot would.
     await slimAndVerify(
+      project,
       avdslim,
       toolchain.adbPath,
       await waitForBoot(toolchain.adbPath, avd, 180_000),
@@ -605,7 +607,7 @@ export async function emulatorAction(
     return;
   }
 
-  const extraArgs = projectAvdslimArgs(PROJECT_CONFIG.android?.avdslimArgs);
+  const extraArgs = projectAvdslimArgs(project.config.android?.avdslimArgs);
   const args = ["start", avd, ...extraArgs];
   // avdslim defaults to 1536 MB, which leaves API 34+ images swapping ~600 MB
   // to zram and janky to drive; 2048 MB keeps them responsive.
@@ -622,7 +624,7 @@ export async function emulatorAction(
   // fleet confirms boot and slim state itself.
   const bootedSerial = await waitForBoot(toolchain.adbPath, avd, 240_000);
   if (options.stock) return;
-  await slimAndVerify(avdslim, toolchain.adbPath, bootedSerial);
+  await slimAndVerify(project, avdslim, toolchain.adbPath, bootedSerial);
 }
 
 async function screenSize(

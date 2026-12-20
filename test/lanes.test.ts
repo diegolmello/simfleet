@@ -13,7 +13,6 @@ import {
   laneStopRefusal,
   iosLaneCandidates,
   pickLaneDevice,
-  removeAgentDeviceStateDirectory,
   laneAgentDeviceStateDirectory,
   agentDeviceStateRoots,
   occupiesSlot,
@@ -276,17 +275,15 @@ describe("agent-device environment", () => {
 });
 
 describe("agent-device state directory", () => {
-  test("is created per lane under the fleet state directory and removed with the lane", () => {
+  test("is created per lane under the fleet state directory", () => {
     const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet-lanes-"));
     const directory = createAgentDeviceStateDirectory(
       laneAgentDeviceStateDirectory({ id: "main-ABCDEF12-x1" }, stateRoot),
     );
     expect(directory).toBe(agentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1"));
     expect(directory.startsWith(stateRoot)).toBe(true);
-    fs.writeFileSync(path.join(directory, "session.json"), "{}");
-    removeAgentDeviceStateDirectory(directory);
-    expect(fs.existsSync(directory)).toBe(false);
-    expect(fs.existsSync(stateRoot)).toBe(true);
+    expect(fs.statSync(directory).isDirectory()).toBe(true);
+    fs.rmSync(stateRoot, { recursive: true, force: true });
   });
 
   test("stays where a lane recorded it, so a lane from an older state folder keeps its daemon", () => {

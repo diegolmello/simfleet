@@ -167,6 +167,20 @@ describe("migrateLegacyStateDirectory", () => {
     expect(fs.readFileSync(path.join(stateDirectory, "state.json"), "utf8")).toBe(migrated);
   });
 
+  test("preserves other projects when the shared state version is unknown", () => {
+    const legacyDirectory = temporaryDirectory("legacy");
+    const stateDirectory = temporaryDirectory("shared");
+    const source = { directory: legacyDirectory, projectRoot, projectName: "rocket-chat-reactnative" };
+    const sharedFile = path.join(stateDirectory, "state.json");
+    const sharedState = JSON.stringify({ version: 3, sessions: [lane("other-project")] });
+    fs.writeFileSync(sharedFile, sharedState);
+    fs.writeFileSync(path.join(legacyDirectory, "state.json"), JSON.stringify(legacyState()));
+
+    expect(() => migrateLegacyStateDirectory(stateDirectory, source, now)).toThrow("state.json");
+    expect(fs.readFileSync(sharedFile, "utf8")).toBe(sharedState);
+    expect(fs.existsSync(path.join(legacyDirectory, MIGRATED_MARKER))).toBe(false);
+  });
+
   test("does nothing without an old state file, or when both folders are the same", () => {
     const legacyDirectory = temporaryDirectory("empty Sim Fleet");
     const stateDirectory = temporaryDirectory("simfleet");

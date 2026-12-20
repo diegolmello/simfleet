@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { projectLanes } from "../src/config";
 import { loadProjectConfig, resolveProjectRoot } from "../src/project-config";
 import { ProjectRegistry, ProjectResolutionError, projectFromConfig } from "../src/project";
 
@@ -90,6 +91,33 @@ describe("ProjectRegistry", () => {
     expect(registry.forWorktree(betaRoot).name).toBe("beta");
     expect(resolutions).toBe(2);
     expect(registry.known().map((project) => project.root)).toEqual([alphaRoot, betaRoot]);
+  });
+
+  test("a One project's pool edits and fallback never change another project's pool", () => {
+    const oneRoot = temporaryDirectory();
+    const nativeRoot = temporaryDirectory();
+    const oneFile = writeProject(oneRoot, "one");
+    const nativeFile = writeProject(nativeRoot, "native");
+    const registry = new ProjectRegistry({ defaultStart: nativeRoot });
+    const one = { ...loadProjectConfig(oneRoot), framework: "one" };
+    const native = { ...loadProjectConfig(nativeRoot), framework: "react-native" };
+    const original = { iosSimulators: ["iPhone 17"] };
+    const updated = { iosSimulators: ["iPhone 16"] };
+    const separate = { iosSimulators: ["iPhone 15"] };
+    fs.writeFileSync(oneFile, JSON.stringify({ ...one, lanes: original }));
+    fs.writeFileSync(nativeFile, JSON.stringify({ ...native, lanes: separate }));
+
+    expect(registry.forRoot(oneRoot).framework).toBe("one");
+    expect(projectLanes(registry.forRoot(oneRoot))).toEqual(original);
+    expect(projectLanes(registry.forRoot(nativeRoot))).toEqual(separate);
+
+    fs.writeFileSync(oneFile, JSON.stringify({ ...one, lanes: updated }));
+    touchLater(oneFile, 10);
+    expect(projectLanes(registry.forRoot(oneRoot))).toEqual(updated);
+    fs.writeFileSync(oneFile, JSON.stringify(one));
+    touchLater(oneFile, 20);
+    expect(projectLanes(registry.forRoot(oneRoot))).toEqual(updated);
+    expect(projectLanes(registry.forRoot(nativeRoot))).toEqual(separate);
   });
 
   test("resolves a linked worktree without a project file to its main checkout", () => {
