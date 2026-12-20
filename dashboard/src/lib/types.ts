@@ -79,6 +79,7 @@ export type Lane = {
   platform: Platform;
   branch: string;
   worktreePath: string;
+  projectRoot?: string;
   simulatorUdid: string;
   environment: string;
   mode: "debug" | "release";
@@ -91,7 +92,7 @@ export type Lane = {
   healthy: boolean;
 };
 
-export type Worktree = { path: string; branch: string };
+export type Worktree = { path: string; branch: string; projectRoot?: string };
 
 export type Variant = {
   appName: string;
@@ -131,7 +132,15 @@ export type TopProcess = {
   name: string;
 };
 
+export type Project = {
+  root: string;
+  name: string;
+  framework: string;
+  variants: Record<string, Record<string, Variant>>;
+};
+
 export type Status = {
+  projects?: Project[];
   generatedAt: string;
   repoRoot: string;
   projectName: string;

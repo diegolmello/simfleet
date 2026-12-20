@@ -256,6 +256,27 @@ for devices booted another way:
 Opt a device out with `--stock` on boot, or with `restore`; `slim` opts it back in. Disable auto-slim
 entirely with `SIM_FLEET_AUTO_SLIM=0` or `"autoSlim": false`.
 
+## Serve multiple projects
+
+Start the server in the primary checkout. Register additional trusted repositories
+with absolute paths to their configured checkouts.
+
+```sh
+SIM_FLEET_PROJECT_ROOTS="/work/music:/work/chat" simfleet serve
+```
+
+For a persistent setup, put a JSON array such as `["/work/music", "/work/chat"]`
+in `~/Library/Application Support/simfleet/projects.json` or in
+`$SIM_FLEET_STATE_DIR/projects.json` for an isolated server. The server reads
+both sources at startup. Register each repository once. Its Git worktrees
+share the same project configuration.
+
+Run `simfleet lane up ios` from a worktree of either project. The dashboard
+uses the selected worktree's app and environments. All projects share device
+claims and port reservations. One uses its embedded iOS app without Metro.
+`simfleet lane list` shows the fleet. A bare `simfleet lane down` stops only
+your session's lanes in the current project, including its subagents' lanes.
+
 ## Project configuration
 
 simfleet runs against the nearest directory containing `.sim-fleet/project.json` and resolves linked Git
@@ -289,7 +310,7 @@ worktrees to their main checkout (override with `SIM_FLEET_PROJECT_ROOT`).
   "nativeAuth": { "provider": "your-auth-provider", "allowedAppIdentifiers": ["com.example.app.dev", "com.example.app"] },
   "simslimProfile": ".simslim/profile.json",
   "autoSlim": true,
-  "stateDirectoryName": "My App Sim Fleet",                     // ~/Library/Application Support/<name>
+  "stateDirectoryName": "My App Sim Fleet",                     // old state folder, merged once at start
   "cacheDirectoryName": "My App Sim Fleet",                     // ~/Library/Caches/<name>/native
   "appProcessNames": ["MyApp"],
   "metro": {                                                    // {environment} {mode} {port} templates
@@ -367,8 +388,9 @@ One embeds JavaScript using the lane's environment at build time. Android lanes 
 | --- | --- | --- |
 | `SIM_FLEET_UI_PORT` | `8790` | Dashboard and API port (always bound to 127.0.0.1) |
 | `SIM_FLEET_URL` | `http://127.0.0.1:8790` | Where the CLI, tray, and dashboard dev server find the API |
-| `SIM_FLEET_PROJECT_ROOT` | nearest `.sim-fleet` | Project to serve |
-| `SIM_FLEET_STATE_DIR` | `~/Library/Application Support/<project> Sim Fleet` | Server state folder; a server with its own folder leaves alone devices it did not boot |
+| `SIM_FLEET_PROJECT_ROOT` | nearest `.sim-fleet` | Primary project |
+| `SIM_FLEET_PROJECT_ROOTS` | empty | Additional trusted checkout paths separated by colons |
+| `SIM_FLEET_STATE_DIR` | `~/Library/Application Support/simfleet` | Server state folder; a server with its own folder leaves alone devices it did not boot |
 | `SIM_FLEET_TRAY` | `1` | `0` disables the menu-bar icon |
 | `SIM_FLEET_AUTO_SLIM` | `1` | `0` disables auto-slim |
 | `SIM_FLEET_ANDROID_RAM_MB` | `2048` | Guest RAM for emulator boots (unless `avdslimArgs` sets `--ram=`) |

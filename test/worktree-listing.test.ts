@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DEFAULT_PROJECT } from "../src/config";
 import { getWorktrees } from "../src/system";
 
 function git(cwd: string, ...args: string[]): void {
@@ -34,7 +35,7 @@ afterAll(() => {
 
 describe("worktree listing", () => {
   test("lists every worktree with the branch it has checked out", async () => {
-    expect(await getWorktrees(mainCheckout)).toEqual([
+    expect(await getWorktrees({ ...DEFAULT_PROJECT, root: mainCheckout })).toEqual([
       { path: detachedCheckout, branch: "detached" },
       { path: featureCheckout, branch: "feat/tray" },
       { path: mainCheckout, branch: "main" },

@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A shared server can run lanes for several repositories. Register additional trusted
+  checkouts with `SIM_FLEET_PROJECT_ROOTS` or `projects.json`. Bare `lane down`
+  now stops only the caller's lanes and its subagents' lanes in the current project.
+
 - `simfleet lane up --env KEY=VALUE` (repeatable) adds variables to that lane's Metro only, on top of
   the project's `metro.env`, so one agent can run an e2e bundle (`--env RUNNING_E2E_TESTS=true`) while
   other lanes stay debug. The lane keeps them through `lane switch`; `lane up`, `lane list` and
@@ -48,6 +52,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Server state lives in `~/Library/Application Support/simfleet` (state version 2) instead of a
+  folder per project. At start, the shared server merges the project's old folder
+  (`stateDirectoryName`, default `<projectName> Sim Fleet`) into it once: live lanes, claims, slim
+  opt-outs, fleet boots, unhealthy marks and ended lanes. Lanes from the old folder keep their
+  agent-device folder and Metro log there. The old `state.json` is not changed, and a `MIGRATED` file
+  marks the folder. A server with `SIM_FLEET_STATE_DIR` merges nothing. An older simfleet reads only
+  the old folder, so after a rollback it does not see lanes started after the merge.
+- Each lane records its project and agent-device folder; launch, switch and deep links use the
+  lane's project.
 - The native fingerprint (seed `sim-fleet-native-v2`) now hashes untracked, non-ignored files under
   `ios/` and `android/`, walks those folders when git is unavailable, adds `Gemfile.lock`, and hashes
   the native folders (`ios`, `android`, `cpp`, `common`, `apple`, react-native's `React*` and

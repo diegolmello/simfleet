@@ -3,17 +3,10 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import {
-  FLEET_CONFIG,
-  FRAMEWORK,
-  PROJECT_CONFIG,
-  getVariant,
-  projectBundleEnv,
-  type AppEnvironment,
-  type BuildMode,
-} from "./config";
+import { DEFAULT_PROJECT, FLEET_CONFIG, PROJECTS } from "./config";
+import type { Project } from "./project";
 import { metroTempDirectory } from "./metro-env";
-import type { FleetSession } from "./state";
+import { loadState, sessionPlatform, type FleetSession } from "./state";
 
 type ProcessInfo = {
   pid: number;
@@ -214,7 +207,10 @@ export async function getTopProcesses(processes: ProcessInfo[]) {
 }
 
 const simSlimProfilePath = FLEET_CONFIG.simslimProfilePath;
-const simSlimProfileArgs = simSlimProfilePath ? ["--profile", simSlimProfilePath] : [];
+function simSlimProfileArgs(project: Project): string[] {
+  return project.simslimProfilePath ? ["--profile", project.simslimProfilePath] : [];
+}
+
 let lastSimSlimInventory: SimSlimInventory | null = null;
 
 async function readSimSlimInventory(): Promise<SimSlimInventory> {
@@ -226,12 +222,22 @@ async function readSimSlimInventory(): Promise<SimSlimInventory> {
     ]);
     if (listResult.exitCode !== 0) throw new Error(listResult.stderr || listResult.stdout);
     const devices = JSON.parse(listResult.stdout) as SimSlimDevice[];
+    const lanes = loadState().sessions.filter((lane) => sessionPlatform(lane) === "ios");
     const verifiedDevices = await Promise.all(
       devices.map(async (device) => {
         if (!device.memory || !device.managedDisabled) return device;
+        const lane = lanes.find((session) => session.simulatorUdid === device.udid);
+        let project = DEFAULT_PROJECT;
+        if (lane) {
+          try {
+            project = PROJECTS.forLane(lane);
+          } catch {
+            return device;
+          }
+        }
         const verification = await run(
           "simslim",
-          ["verify", device.udid, ...simSlimProfileArgs, "--json"],
+          ["verify", device.udid, ...simSlimProfileArgs(project), "--json"],
           { timeoutMs: 15_000 },
         );
         if (verification.exitCode !== 0) return { ...device, verified: false };
@@ -317,14 +323,15 @@ function parseWorktreeList(porcelain: string): WorktreeInfo[] {
     });
 }
 
-export async function getWorktrees(repoRoot: string): Promise<WorktreeInfo[]> {
+export async function getWorktrees(project: Project): Promise<WorktreeInfo[]> {
+  const repoRoot = project.root;
   const listed = await run("git", ["-C", repoRoot, "worktree", "list", "--porcelain"]);
   const worktrees = parseWorktreeList(listed.stdout);
   const listedPaths = new Set(worktrees.map((worktree) => worktree.path));
 
   // Some projects historically kept checkouts directly under $HOME. Surface
   // those old lanes for migration, but only directories that are Git checkouts.
-  const legacyPrefixes = PROJECT_CONFIG.worktrees?.legacyHomePrefixes || [];
+  const legacyPrefixes = project.config.worktrees?.legacyHomePrefixes || [];
   const legacyCheckouts = (legacyPrefixes.length
     ? fs.readdirSync(os.homedir(), { withFileTypes: true })
     : []
@@ -531,11 +538,10 @@ export async function startBrowserControl(): Promise<BrowserControl> {
 }
 
 export async function allocatePort(
-  environment: AppEnvironment,
-  mode: BuildMode,
+  portRange: readonly [number, number],
   sessions: FleetSession[],
 ): Promise<number> {
-  const [start, end] = getVariant(environment, mode).portRange;
+  const [start, end] = portRange;
   const leased = new Set(
     sessions
       .filter(
@@ -559,20 +565,23 @@ export function isProcessRunning(pid: number): boolean {
   }
 }
 
-function metroCommand(session: FleetSession & { port: number }): [string, string[]] {
-  const binaryName = FRAMEWORK === "react-native" ? "react-native" : "expo";
+function metroCommand(
+  session: FleetSession & { port: number },
+  project: Project,
+): [string, string[]] {
+  const binaryName = project.framework === "react-native" ? "react-native" : "expo";
   const binary = path.join(session.worktreePath, "node_modules", ".bin", binaryName);
   if (!fs.existsSync(binary)) {
     throw new Error(`${binaryName} CLI is missing in ${session.worktreePath}/node_modules`);
   }
   const shared = ["--port", String(session.port), "--max-workers", String(FLEET_CONFIG.metroMaxWorkers)];
-  return FRAMEWORK === "react-native"
+  return project.framework === "react-native"
     ? [binary, ["start", "--host", FLEET_CONFIG.host, ...shared]]
     : [binary, ["start", "--dev-client", "--localhost", ...shared]];
 }
 
-export function startMetro(session: FleetSession & { port: number }): number {
-  const [binary, args] = metroCommand(session);
+export function startMetro(session: FleetSession & { port: number }, project: Project): number {
+  const [binary, args] = metroCommand(session, project);
   const tempDirectory = metroTempDirectory(session.metroEnv);
   fs.mkdirSync(tempDirectory, { recursive: true });
   const log = fs.openSync(session.logPath, "a");
@@ -585,7 +594,7 @@ export function startMetro(session: FleetSession & { port: number }): number {
       env: {
         ...process.env,
         NODE_ENV: "development",
-        ...projectBundleEnv({
+        ...project.bundleEnv({
           environment: session.environment,
           mode: session.mode,
           port: session.port,
@@ -753,6 +762,7 @@ async function openSimulatorWindow(udid: string): Promise<CommandResult> {
 export async function simulatorAction(
   action: "boot" | "boot-stock" | "shutdown" | "open" | "slim" | "restore",
   udid: string,
+  project: Project = DEFAULT_PROJECT,
 ): Promise<void> {
   let result: CommandResult;
   if (action === "boot-stock") {
@@ -766,14 +776,15 @@ export async function simulatorAction(
   if (action === "open") {
     result = await openSimulatorWindow(udid);
   } else if (action === "slim" || action === "boot") {
+    const profileArgs = simSlimProfileArgs(project);
     const failures: string[] = [];
     for (let attempt = 1; attempt <= 2; attempt += 1) {
-      result = await run("simslim", ["on", udid, ...simSlimProfileArgs], {
+      result = await run("simslim", ["on", udid, ...profileArgs], {
         // Several brand-new devices may be booting concurrently. CoreSimulator can
         // legitimately take more than two minutes without the operation being stuck.
         timeoutMs: 300_000,
       });
-      const verification = await run("simslim", ["verify", udid, ...simSlimProfileArgs, "--json"], {
+      const verification = await run("simslim", ["verify", udid, ...profileArgs, "--json"], {
         timeoutMs: 30_000,
       });
       let verified = false;

@@ -6,6 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { copyText } from "@/lib/actions";
 import { bytes, shortPath } from "@/lib/format";
 import { fleet } from "@/lib/fleet-store";
+import { worktreeLabel } from "@/lib/projects";
 import { AVDSLIM_INSTALL } from "@/lib/types";
 import { navigate } from "@/lib/ui-store";
 
@@ -106,7 +107,7 @@ export function HostView() {
               return (
                 <li key={worktree.path} className="flex items-center gap-3 py-1.5">
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-mono font-medium">{worktree.branch}</span>
+                    <span className="block truncate font-mono font-medium">{worktreeLabel(status, worktree)}</span>
                     <span className="block truncate font-mono text-muted-foreground" title={worktree.path}>
                       {shortPath(worktree.path)}
                     </span>

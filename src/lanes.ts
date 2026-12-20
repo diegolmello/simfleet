@@ -208,8 +208,28 @@ export function agentDeviceStateDirectory(stateRoot: string, laneId: string): st
   return path.join(laneAgentDeviceStateRoot(stateRoot), laneId);
 }
 
-export function createAgentDeviceStateDirectory(stateRoot: string, laneId: string): string {
-  const directory = agentDeviceStateDirectory(stateRoot, laneId);
+export function laneAgentDeviceStateDirectory(
+  lane: Pick<FleetSession, "id" | "agentDeviceStateDir">,
+  stateRoot: string,
+): string {
+  return lane.agentDeviceStateDir ?? agentDeviceStateDirectory(stateRoot, lane.id);
+}
+
+export function agentDeviceStateRoots(
+  lanes: Pick<FleetSession, "id" | "agentDeviceStateDir">[],
+  stateRoot: string,
+  migratedStateRoots: string[] = [],
+): string[] {
+  return [
+    ...new Set([
+      laneAgentDeviceStateRoot(stateRoot),
+      ...migratedStateRoots.map(laneAgentDeviceStateRoot),
+      ...lanes.map((lane) => path.dirname(laneAgentDeviceStateDirectory(lane, stateRoot))),
+    ]),
+  ];
+}
+
+export function createAgentDeviceStateDirectory(directory: string): string {
   fs.mkdirSync(directory, { recursive: true });
   return directory;
 }

@@ -22,6 +22,27 @@ simfleet runs against the nearest directory containing `.sim-fleet/project.json`
 }
 ```
 
+## Serve multiple projects
+
+Start the server in the primary checkout. Register additional trusted repositories
+with absolute paths to their configured checkouts.
+
+```sh
+SIM_FLEET_PROJECT_ROOTS="/work/music:/work/chat" simfleet serve
+```
+
+For a persistent setup, put a JSON array such as `["/work/music", "/work/chat"]`
+in `~/Library/Application Support/simfleet/projects.json` or in
+`$SIM_FLEET_STATE_DIR/projects.json` for an isolated server. The server reads
+both sources at startup. Register each repository once. Its Git worktrees
+share the same project configuration.
+
+Run `simfleet lane up ios` from a worktree of either project. The dashboard
+uses the selected worktree's app and environments. All projects share device
+claims and port reservations. One uses its embedded iOS app without Metro.
+`simfleet lane list` shows the fleet. A bare `simfleet lane down` stops only
+your session's lanes in the current project, including its subagents' lanes.
+
 ## Required
 
 <ParamField body="schemaVersion" type="1" required>
@@ -49,7 +70,9 @@ simfleet runs against the nearest directory containing `.sim-fleet/project.json`
   Slim devices booted outside the fleet. See [Always slim](/docs/always-slim).
 </ParamField>
 <ParamField body="stateDirectoryName" type="string">
-  Folder under `~/Library/Application Support` for lanes and leases. Default: `<projectName> Sim Fleet`.
+  Folder under `~/Library/Application Support` that held this project's lanes and leases before state
+  moved to `~/Library/Application Support/simfleet`. The server merges it once at start. Default:
+  `<projectName> Sim Fleet`.
 </ParamField>
 <ParamField body="cacheDirectoryName" type="string">
   Folder under `~/Library/Caches` for native builds.

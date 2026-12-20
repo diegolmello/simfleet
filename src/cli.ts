@@ -69,10 +69,20 @@ function identityHeaders(): Record<string, string> {
     : {};
 }
 
-function worktreeRoot(): string {
+function currentWorktree(): string | undefined {
   const result = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
-  if (result.status !== 0) throw new Error("Run simfleet lane from inside a git worktree");
-  return result.stdout.trim();
+  return result.status === 0 ? result.stdout.trim() : undefined;
+}
+
+function worktreeRoot(): string {
+  const worktree = currentWorktree();
+  if (!worktree) throw new Error("Run simfleet lane from inside a git worktree");
+  return worktree;
+}
+
+function projectEndpoint(endpoint: string): string {
+  const worktree = currentWorktree();
+  return worktree ? endpoint + "?" + new URLSearchParams({ worktreePath: worktree }) : endpoint;
 }
 
 function usage(): never {
@@ -140,8 +150,8 @@ function usage(): never {
   simfleet lane switch <laneId> <worktreePath>
                                       keep the lane's device, claim and port; serve another worktree's Metro
                                       on it (then native ensure + lane launch, as printed)
-  simfleet lane down [laneId]         stop this session's lanes and its subagents' lanes (Metro, claim,
-                                      device it booted); a subagent stops only its own
+  simfleet lane down [laneId]         stop one lane or this session's lanes in the current project
+                                      including its subagents' lanes; a subagent stops only its own
   simfleet lane list
   simfleet lane launch [laneId] [--wait] [--timeout <seconds>] [--platform ios|android]
                                       (re)start the app; --wait also waits for the bundle on Metro lanes
@@ -388,8 +398,8 @@ async function laneIdFor(target: LaneTargetArgs): Promise<string> {
 async function main(): Promise<unknown> {
   if (isHelpRequest(args)) usage();
   const [domain, command, ...rest] = args;
-  if (domain === "status") return request("/api/v1/status");
-  if (domain === "ports") return request("/api/v1/ports");
+  if (domain === "status") return request(projectEndpoint("/api/v1/status"));
+  if (domain === "ports") return request(projectEndpoint("/api/v1/ports"));
   if (domain === "agents") return request("/api/v1/agents");
   if (domain === "claim" || domain === "release") {
     if (!command) usage();
@@ -486,7 +496,7 @@ async function main(): Promise<unknown> {
     if (command === "create") {
       const [name, branch, startPoint] = rest;
       if (!name || !branch) usage();
-      return post("/api/v1/worktrees", { name, branch, startPoint });
+      return post(projectEndpoint("/api/v1/worktrees"), { name, branch, startPoint });
     }
     usage();
   }
@@ -538,13 +548,17 @@ async function main(): Promise<unknown> {
     }
     if (command === "down") {
       const identity = callerIdentity();
-      const { lanes } = (await request("/api/v1/lanes")) as { lanes: ListedLane[] };
       const { laneId } = parseLaneTargetArgs("down", rest);
-      const ids = laneId
-        ? [laneId]
-        : lanes
-            .filter((lane) => identity && lane.owner && controls(identity, lane.owner))
-            .map((lane) => lane.id);
+      const ids: string[] = [];
+      if (laneId) {
+        ids.push(laneId);
+      } else {
+        const query = new URLSearchParams({ worktreePath: worktreeRoot() });
+        const { lanes } = (await request(`/api/v1/lanes?${query}`)) as { lanes: ListedLane[] };
+        for (const lane of lanes) {
+          if (identity && lane.owner && controls(identity, lane.owner)) ids.push(lane.id);
+        }
+      }
       const stopped = [];
       for (const id of ids) stopped.push(await post(`/api/v1/lanes/${encodeURIComponent(id)}/stop`));
       return { stopped };

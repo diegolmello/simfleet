@@ -18,6 +18,11 @@ Metro, or a device outside the fleet.
 
 ## Setup
 
+One server can serve several repositories. Register extra trusted checkouts at startup
+with `SIM_FLEET_PROJECT_ROOTS` (absolute paths separated by colons) or a JSON array in
+`~/Library/Application Support/simfleet/projects.json`. Run commands inside the target
+worktree. Check `simfleet status` for the active project and the registered projects.
+
 ```bash
 bun add -g simfleet            # or: bunx simfleet <command>
 simfleet version
@@ -290,7 +295,7 @@ Run `simfleet lane down <lane-id>` as soon as the device is no longer needed, so
 simfleet lane down <lane-id>            # your lane: Metro, port, claim, agent-device state dir, and the device it booted
 ```
 
-Pass the lane id. A bare `lane down` stops every lane of this session, its subagents' lanes included;
+Pass the lane id. A bare `lane down` stops every lane of this session in the current project, its subagents' lanes included;
 a subagent's bare `lane down` (with `SIMFLEET_SUBAGENT` set) stops only its own.
 
 Lanes whose Claude Code session exits or sits idle for 30 minutes are torn down automatically, and

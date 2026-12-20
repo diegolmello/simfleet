@@ -9,6 +9,7 @@ import {
   sameMetroEnv,
   validateMetroEnv,
 } from "../src/metro-env";
+import { DEFAULT_PROJECT } from "../src/config";
 import { startMetro } from "../src/system";
 import type { FleetSession } from "../src/state";
 
@@ -107,7 +108,7 @@ describe("starting a lane's Metro", () => {
 
   async function spawnedEnv(metroEnv?: Record<string, string>): Promise<Record<string, string>> {
     fs.rmSync(envDump, { force: true });
-    startMetro(session(metroEnv));
+    startMetro(session(metroEnv), DEFAULT_PROJECT);
     for (let attempt = 0; attempt < 100 && !fs.existsSync(envDump); attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }

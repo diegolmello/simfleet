@@ -1,3 +1,4 @@
+import { projectConfig } from "@/lib/projects";
 import { useId, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { cn } from "cn";
 import {
@@ -54,8 +55,10 @@ export function Inspector({ device, screen, status }: { device: Device; screen: 
   const avdslimInstalled = status?.android.avdslim.installed ?? true;
   const simulatorViewer = status?.simulatorViewer?.app ?? "Simulator";
   const live = device.live;
-  const one = status?.config.framework === "one";
   const lane = device.lane;
+  const one = status && lane
+    ? projectConfig(status, lane.projectRoot).framework === "one"
+    : status?.projects?.every((project) => project.framework === "one") ?? status?.config.framework === "one";
 
   const input = async (payload: Record<string, unknown>, key: string) => {
     setBusy(key);

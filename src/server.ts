@@ -3,12 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DEFAULT_PROJECT,
   FLEET_CONFIG,
-  FRAMEWORK,
+  legacyStateDirectory,
+  PROJECTS,
   PROJECT_CONFIG,
   PROJECT_ROOT,
-  VARIANTS,
-  getVariant,
+  LANE_POOL_KEYS,
+  type LanesConfig,
   isAppEnvironment,
   isBuildMode,
   projectLanes,
@@ -81,11 +83,12 @@ import {
   LanePoolFullError,
   agentDeviceEnvironment,
   agentDeviceStateDirectory,
+  agentDeviceStateRoots,
+  laneAgentDeviceStateDirectory,
   createAgentDeviceStateDirectory,
   devicesHeldByStockLanes,
   explicitLaneDevice,
   holdersOtherThan,
-  laneAgentDeviceStateRoot,
   laneKindFor,
   lanePoolCandidates,
   laneStopRefusal,
@@ -117,6 +120,9 @@ import {
   nativeIdentifierFor,
 } from "./native";
 import { createFleetWorktree } from "./worktree";
+import { FleetProjects, additionalProjectRoots } from "./fleet-projects";
+import { ProjectResolutionError, type Project } from "./project";
+import { migrateLegacyStateDirectory } from "./state-migration";
 import { describeMetroEnv, sameMetroEnv, validateMetroEnv, type MetroEnv } from "./metro-env";
 import { type PlatformDevice, reapableDevices } from "./unattended";
 import { stopStaleAppductDaemons } from "./appduct";
@@ -154,6 +160,26 @@ import {
 
 const toolDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = PROJECT_ROOT;
+const projects = new FleetProjects(PROJECTS, DEFAULT_PROJECT, additionalProjectRoots(FLEET_CONFIG.stateDirectory));
+
+function fleetPools(): LanesConfig {
+  const pools: LanesConfig = {};
+  for (const project of projects.all()) {
+    const lanes = projectLanes(project);
+    for (const platform of Object.values(LANE_POOL_KEYS)) {
+      for (const key of Object.values(platform)) {
+        const names = lanes?.[key];
+        if (names) pools[key] = [...new Set([...(pools[key] ?? []), ...names])];
+      }
+    }
+  }
+  return pools;
+}
+
+function projectForRequest(url: URL): Project {
+  const worktree = url.searchParams.get("worktreePath");
+  return worktree ? projects.forWorktree(worktree) : DEFAULT_PROJECT;
+}
 // The built dashboard (dashboard/ → dist/dashboard) is preferred; the legacy
 // single-file page remains as a fallback for source checkouts without a build.
 const dashboardDirectory = path.resolve(toolDirectory, "../dist/dashboard");
@@ -407,12 +433,13 @@ async function agentsPayload() {
 const oneInstallations = new OneInstallations(activeLanes);
 
 function listedSessions(sessions: FleetSession[]) {
+  const oneRoots = new Set(projects.all().filter((project) => project.framework === "one").map((project) => project.root));
   return Promise.all(
     sessions.map(async (session) => ({
       ...session,
       platform: sessionPlatform(session),
       processRunning: session.metroPid !== null && isProcessRunning(session.metroPid),
-      healthy: FRAMEWORK === "one"
+      healthy: session.port === null && session.projectRoot && oneRoots.has(session.projectRoot)
         ? oneInstallations.ready(session)
         : session.port === null || (await metroHealthy(session.port)),
     })),
@@ -424,7 +451,9 @@ async function statusPayload() {
   const [memory, worktrees, simulators, metroListeners, topProcesses, emulators, androidToolchain] =
     await Promise.all([
       getHostMemory(),
-      getWorktrees(repoRoot),
+      Promise.all(projects.all().map(async (project) =>
+        (await getWorktrees(project)).map(worktree => ({ ...worktree, projectRoot: project.root })),
+      )),
       getSimulators(processes),
       getMetroListeners(processes),
       getTopProcesses(processes),
@@ -455,15 +484,16 @@ async function statusPayload() {
     projectName: PROJECT_CONFIG.projectName,
     dashboardBuild: dashboardBuild(),
     config: {
-      framework: FRAMEWORK,
-      variants: VARIANTS,
+      framework: DEFAULT_PROJECT.framework,
+      variants: DEFAULT_PROJECT.variants,
       nativeAuth: PROJECT_CONFIG.nativeAuth ?? null,
       appProcessNames: PROJECT_CONFIG.appProcessNames || [],
       metroMaxWorkers: FLEET_CONFIG.metroMaxWorkers,
       screenshotRefreshMs: FLEET_CONFIG.screenshotRefreshMs,
     },
     memory,
-    worktrees,
+    worktrees: worktrees.flat(),
+    projects: projects.all().map(({ root, name, framework, variants }) => ({ root, name, framework, variants })),
     simulators: simulatorsWithSlimState.map((simulator) => ({
       ...simulator,
       platform: "ios" as const,
@@ -523,7 +553,7 @@ async function readStatusPayload(): Promise<Awaited<ReturnType<typeof statusPayl
   }
 }
 
-async function runSimulatorAction(action: SimulatorAction, udid: string): Promise<void> {
+async function runSimulatorAction(action: SimulatorAction, udid: string, project = DEFAULT_PROJECT): Promise<void> {
   const active = simulatorOperations.get(udid);
   if (active) {
     console.info(
@@ -544,7 +574,7 @@ async function runSimulatorAction(action: SimulatorAction, udid: string): Promis
 
   const operationId = `${udid.slice(0, 8)}-${action}-${Date.now().toString(36)}`;
   const startedAtMs = Date.now();
-  const operation = simulatorAction(action, udid);
+  const operation = simulatorAction(action, udid, project);
   simulatorOperations.set(udid, {
     action,
     startedAt: new Date().toISOString(),
@@ -606,6 +636,7 @@ async function runEmulatorAction(
   action: EmulatorAction,
   avd: string,
   options: EmulatorActionOptions,
+  project = DEFAULT_PROJECT,
 ): Promise<void> {
   const active = emulatorOperations.get(avd);
   if (active) {
@@ -619,10 +650,10 @@ async function runEmulatorAction(
   const needsBootSlot = action === "boot" || action === "slim";
   const operation = needsBootSlot
     ? (emulatorBootQueue = emulatorBootQueue.then(
-        () => emulatorAction(action, avd, options),
-        () => emulatorAction(action, avd, options),
+        () => emulatorAction(action, avd, options, project),
+        () => emulatorAction(action, avd, options, project),
       ))
-    : emulatorAction(action, avd, options);
+    : emulatorAction(action, avd, options, project);
   emulatorOperations.set(avd, { action, startedAt: new Date().toISOString(), promise: operation });
   invalidateStatus();
   const startedAtMs = Date.now();
@@ -732,26 +763,27 @@ function replacesBootedLane(sessions: FleetSession[], input: LaneInput): boolean
   );
 }
 
-function usesMetro(mode: string): boolean {
-  return FRAMEWORK !== "one" && mode === "debug";
+function usesMetro(project: Project, mode: string): boolean {
+  return project.framework !== "one" && mode === "debug";
 }
 
-function assertLanePlatform(platform: DevicePlatform): void {
-  if (FRAMEWORK === "one" && platform !== "ios") {
+function assertLanePlatform(project: Project, platform: DevicePlatform): void {
+  if (project.framework === "one" && platform !== "ios") {
     throw new HttpError("One lanes support iOS simulators only", 400);
   }
 }
 
 async function createLane(input: LaneInput): Promise<FleetSession> {
   const { platform } = input;
-  assertLanePlatform(platform);
+  const project = projects.forWorktree(input.worktreePath);
+  assertLanePlatform(project, platform);
   if (platform === "android" && input.mode === "release") {
     throw new HttpError(
       "Android release lanes are not supported yet; start a debug lane on the emulator instead",
       400,
     );
   }
-  const worktrees = await getWorktrees(repoRoot);
+  const worktrees = await getWorktrees(project);
   const worktree = worktrees.find((candidate) => candidate.path === input.worktreePath);
   if (!worktree) throw new HttpError("Unknown worktree path", 400);
   const currentState = loadState();
@@ -771,9 +803,9 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
     throw new HttpError("This device is already assigned to a managed lane", 400);
   }
   assertDeviceFree(input.simulatorUdid, input.owner);
-  const variant = getVariant(input.environment, input.mode);
+  const variant = project.getVariant(input.environment, input.mode);
   let port: number | null = null;
-  if (!usesMetro(input.mode) && input.preferredPort !== undefined) {
+  if (!usesMetro(project, input.mode) && input.preferredPort !== undefined) {
     throw new HttpError("Embedded lanes do not lease a Metro port", 400);
   }
   if (input.preferredPort !== undefined) {
@@ -791,8 +823,8 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
     ) {
       throw new HttpError(`Metro port ${port} is already in use`, 409);
     }
-  } else if (usesMetro(input.mode)) {
-    port = await allocatePort(input.environment, input.mode, currentState.sessions);
+  } else if (usesMetro(project, input.mode)) {
+    port = await allocatePort(variant.portRange, currentState.sessions);
   }
   const id = sessionId(worktree.branch, input.simulatorUdid);
   const base: FleetSession = {
@@ -803,7 +835,9 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
     simulatorUdid: input.simulatorUdid,
     environment: input.environment,
     mode: input.mode,
-    bundleId: nativeIdentifierFor(platform, input.mode),
+    bundleId: nativeIdentifierFor(project, platform, input.mode),
+    projectRoot: project.root,
+    agentDeviceStateDir: agentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, id),
     port,
     metroPid: null,
     logPath: logPathFor(id),
@@ -817,7 +851,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
     ...(input.metroEnv && Object.keys(input.metroEnv).length ? { metroEnv: input.metroEnv } : {}),
   };
   const session: FleetSession =
-    port === null ? base : { ...base, metroPid: startMetro({ ...base, port }) };
+    port === null ? base : { ...base, metroPid: startMetro({ ...base, port }, project) };
   updateState((state) => {
     state.sessions = state.sessions.filter(
       (existing) =>
@@ -875,7 +909,7 @@ async function stopLane(
   reason: LaneEndReason,
 ): Promise<{ deviceShutdown: boolean }> {
   const release = () => releaseLane(session, reason);
-  return FRAMEWORK === "one" ? oneInstallations.stop(session, release) : release();
+  return session.port === null ? oneInstallations.stop(session, release) : release();
 }
 
 async function releaseLane(session: FleetSession, reason: LaneEndReason): Promise<{ deviceShutdown: boolean }> {
@@ -902,7 +936,7 @@ async function releaseLane(session: FleetSession, reason: LaneEndReason): Promis
   });
   if (!stopped) return { deviceShutdown: false };
   const agentDevice = await releaseLaneAgentDeviceState(
-    agentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id),
+    laneAgentDeviceStateDirectory(session, FLEET_CONFIG.stateDirectory),
   );
   if (!agentDevice.released) {
     console.warn("[sim-fleet] lane agent-device daemon was not stopped", session.id, agentDevice.error);
@@ -971,7 +1005,8 @@ async function switchLane(
     if (session.mode !== "debug" || session.port === null) {
       throw new HttpError("Switching worktrees requires a Metro lane", 409);
     }
-    const worktree = (await getWorktrees(repoRoot)).find(
+    const project = laneProject(session);
+    const worktree = (await getWorktrees(project)).find(
       (candidate) => candidate.path === worktreePath,
     );
     if (!worktree) throw new HttpError(`Unknown worktree path ${worktreePath}`, 400);
@@ -993,7 +1028,7 @@ async function switchLane(
       metroPid: null,
     };
     fs.appendFileSync(session.logPath, `\n[simfleet] lane switch to ${worktree.path}\n`);
-    moved.metroPid = startMetro({ ...moved, port: session.port });
+    moved.metroPid = startMetro({ ...moved, port: session.port }, project);
     updateState((state) => {
       state.sessions = state.sessions.map((candidate) => (candidate.id === id ? moved : candidate));
     });
@@ -1084,7 +1119,8 @@ function reserveLane(
   input: AcquireInput,
 ): Promise<{ session: FleetSession; needsBoot: boolean; reused: boolean }> {
   return serializeSessionMutation(async () => {
-    assertLanePlatform(input.platform);
+    const project = projects.forWorktree(input.worktreePath);
+    assertLanePlatform(project, input.platform);
     const slot: LaneSlot = {
       worktreePath: input.worktreePath,
       platform: input.platform,
@@ -1109,10 +1145,10 @@ function reserveLane(
         409,
       );
     }
-    if (existing && FRAMEWORK === "one" && existing.environment !== input.environment) {
+    if (existing && project.framework === "one" && existing.environment !== input.environment) {
       throw new HttpError("This One lane uses a different environment. Run simfleet lane down first.", 409);
     }
-    if (existing && FRAMEWORK === "one" && oneInstallations.stopping(existing)) {
+    if (existing && project.framework === "one" && oneInstallations.stopping(existing)) {
       throw new HttpError(`One lane ${existing.id} is stopping; run simfleet lane up again once it ends`, 409);
     }
     if (existing && !sameMetroEnv(existing.metroEnv, input.metroEnv)) {
@@ -1124,8 +1160,9 @@ function reserveLane(
     if (existing) return { session: existing, needsBoot: false, reused: true };
     const lanes = activeLanes();
     const devices = await laneDevices(input.platform);
-    const lanePools = projectLanes();
-    const pool = lanePoolCandidates(devices, lanePools, input.platform, input.kind);
+    const lanePools = projectLanes(project);
+    const reservedStock = input.kind === "slim" ? stockPoolMembers(fleetPools()) : new Set<string>();
+    const pool = lanePoolCandidates(devices.filter(device => !reservedStock.has(device.name)), lanePools, input.platform, input.kind);
     const candidates = input.deviceId
       ? [
           explicitLaneDevice(
@@ -1173,7 +1210,7 @@ function reserveLane(
       tablet: input.kind === "tablet",
       metroEnv: input.metroEnv,
     });
-    if (FRAMEWORK === "one") oneInstallations.beginPreparation(session);
+    if (project.framework === "one") oneInstallations.beginPreparation(session);
     return { session, needsBoot, reused: false };
   });
 }
@@ -1209,8 +1246,8 @@ async function acquireLane(input: AcquireInput): Promise<Record<string, unknown>
         ? runEmulatorAction("boot", session.simulatorUdid, {
             headless: true,
             stock: Boolean(session.stock),
-          })
-        : runSimulatorAction(session.stock ? "boot-stock" : "boot", session.simulatorUdid),
+          }, laneProject(session))
+        : runSimulatorAction(session.stock ? "boot-stock" : "boot", session.simulatorUdid, laneProject(session)),
     release: (session) => stopLane(session, "start-failed"),
     finishPreparation: (session) => oneInstallations.finishPreparation(session),
     checkHealth: (session) =>
@@ -1243,7 +1280,7 @@ async function finishLane(
     await stopLane(session, "start-failed").catch(() => undefined);
     throw new Error(`Metro did not become ready on port ${session.port}; see ${session.logPath}`);
   }
-  createAgentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
+  createAgentDeviceStateDirectory(laneAgentDeviceStateDirectory(session, FLEET_CONFIG.stateDirectory));
   return {
     lane: session,
     ...(await laneConnection(session)),
@@ -1259,7 +1296,7 @@ async function finishLane(
 async function laneConnection(session: FleetSession) {
   const platform = sessionPlatform(session);
   const serial = platform === "android" ? await serialForAvd(session.simulatorUdid) : null;
-  const agentDeviceStateDir = agentDeviceStateDirectory(FLEET_CONFIG.stateDirectory, session.id);
+  const agentDeviceStateDir = laneAgentDeviceStateDirectory(session, FLEET_CONFIG.stateDirectory);
   return {
     laneId: session.id,
     platform,
@@ -1376,10 +1413,12 @@ async function stopOrphanedAppductDaemons(): Promise<void> {
 const reportedAgentDeviceFailures = new Set<string>();
 
 async function stopOrphanedLaneAgentDeviceDaemons(): Promise<void> {
-  const releases = await releaseEndedLaneAgentDeviceStates(
-    laneAgentDeviceStateRoot(FLEET_CONFIG.stateDirectory),
-    () => new Set(loadState().sessions.map((lane) => lane.id)),
-  );
+  const state = loadState();
+  const migratedFrom = (state.migrations || []).map((migration) => migration.from);
+  const roots = agentDeviceStateRoots(state.sessions, FLEET_CONFIG.stateDirectory, migratedFrom);
+  const releases = (await Promise.all(roots.map((root) =>
+    releaseEndedLaneAgentDeviceStates(root, () => new Set(loadState().sessions.map((lane) => lane.id))),
+  ))).flat();
   const newlyFailed = releases.filter(
     (release) => !release.released && !reportedAgentDeviceFailures.has(release.laneId),
   );
@@ -1421,7 +1460,7 @@ async function shutDownUnattendedDevices(): Promise<void> {
   const sessions = getAgentSessions();
   const lanes = loadState().sessions;
   const devices = FLEET_CONFIG.managesUnbootedDevices ? await bootedDevices() : [];
-  const reapable = reapableDevices(fleetBoots(), devices, projectLanes());
+  const reapable = reapableDevices(fleetBoots(), devices, fleetPools());
   const reapableIds = new Set(reapable.map((boot) => boot.deviceId));
   for (const deviceId of unattendedSince.keys()) {
     if (!reapableIds.has(deviceId)) unattendedSince.delete(deviceId);
@@ -1458,10 +1497,21 @@ async function waitForMetro(session: FleetSession, timeoutMs = 15_000): Promise<
   return false;
 }
 
+function laneProject(session: FleetSession): Project {
+  try {
+    return session.projectRoot ? projects.forRoot(session.projectRoot) : projects.forWorktree(session.worktreePath);
+  } catch (error) {
+    if (error instanceof ProjectResolutionError) {
+      throw new HttpError(`Lane ${session.id} has no project: ${error.message}`, 409);
+    }
+    throw error;
+  }
+}
+
 async function launchLane(id: string): Promise<Record<string, unknown>> {
   const session = loadState().sessions.find((candidate) => candidate.id === id);
   if (!session) throw missingLane(id);
-  if (FRAMEWORK === "one") {
+  if (laneProject(session).framework === "one") {
     if (!oneInstallations.ready(session)) {
       throw new HttpError("Run simfleet native ensure for this One lane before launching", 409);
     }
@@ -1473,6 +1523,7 @@ async function launchLane(id: string): Promise<Record<string, unknown>> {
   }
   if (session.mode === "release") {
     const release = await createRebundledRelease(
+      laneProject(session),
       session.worktreePath,
       session.simulatorUdid,
       session.environment,
@@ -1481,7 +1532,7 @@ async function launchLane(id: string): Promise<Record<string, unknown>> {
   }
   fs.appendFileSync(session.logPath, launchMarker(new Date()));
   if (sessionPlatform(session) === "android") {
-    const android = await configureAndLaunchAndroid(session);
+    const android = await configureAndLaunchAndroid(session, laneProject(session));
     return { launched: id, delivery: "metro", platform: "android", ...android };
   }
   await configureAndLaunch(session);
@@ -1536,7 +1587,7 @@ function laneDeepLink(session: FleetSession, input: Record<string, unknown>): st
   }
   const requested = input.url.trim();
   if (/^[a-z][a-z0-9+.-]*:/i.test(requested)) return requested;
-  const scheme = getVariant(session.environment, session.mode).scheme;
+  const scheme = laneProject(session).getVariant(session.environment, session.mode).scheme;
   if (!scheme) throw new HttpError("This lane has no URL scheme. Provide an absolute URL.", 400);
   return `${scheme}://${requested.replace(/^\/+/, "")}`;
 }
@@ -1729,7 +1780,7 @@ function parseAndroidInput(input: Record<string, unknown>): AndroidInput {
   }
 }
 
-async function portPayload() {
+async function portPayload(project: Project) {
   const state = loadState();
   const variants: Array<{
     environment: string;
@@ -1746,15 +1797,16 @@ async function portPayload() {
     }>;
     nextAvailablePort: number | null;
   }> = [];
-  for (const [environment, modes] of Object.entries(VARIANTS)) {
+  for (const [environment, modes] of Object.entries(project.variants)) {
     for (const [mode, variant] of Object.entries(modes)) {
       variants.push({
         environment,
         mode,
-        range: usesMetro(mode) ? variant.portRange : null,
+        range: usesMetro(project, mode) ? variant.portRange : null,
         leasedPorts: state.sessions
           .filter(
             (session) =>
+              session.projectRoot === project.root &&
               session.environment === environment &&
               session.mode === "debug" &&
               session.port !== null &&
@@ -1765,6 +1817,7 @@ async function portPayload() {
         leases: state.sessions
           .filter(
             (session) =>
+              session.projectRoot === project.root &&
               session.environment === environment &&
               session.mode === "debug" &&
               session.port !== null &&
@@ -1780,12 +1833,8 @@ async function portPayload() {
             simulatorUdid: session.simulatorUdid,
           })),
         nextAvailablePort:
-          usesMetro(mode)
-            ? await allocatePort(
-                environment as Parameters<typeof allocatePort>[0],
-                mode as Parameters<typeof allocatePort>[1],
-                state.sessions,
-              ).catch(() => null)
+          usesMetro(project, mode)
+            ? await allocatePort(variant.portRange, state.sessions).catch(() => null)
             : null,
       });
     }
@@ -1926,17 +1975,27 @@ const server = Bun.serve<ControlSocketData>({
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
-      if (request.method === "GET" && url.pathname === "/api/status") {
-        return json(await readStatusPayload());
-      }
-      if (request.method === "GET" && url.pathname === "/api/v1/status") {
-        return json(await readStatusPayload());
+      if (request.method === "GET" && (url.pathname === "/api/status" || url.pathname === "/api/v1/status")) {
+        const project = projectForRequest(url);
+        const status = await readStatusPayload();
+        return json({
+          ...status,
+          repoRoot: project.root,
+          projectName: project.name,
+          config: {
+            ...status.config,
+            framework: project.framework,
+            variants: project.variants,
+            nativeAuth: project.config.nativeAuth ?? null,
+            appProcessNames: project.config.appProcessNames ?? [],
+          },
+        });
       }
       if (request.method === "GET" && url.pathname === "/api/v1/capabilities") {
         return json(capabilitiesPayload());
       }
       if (request.method === "GET" && url.pathname === "/api/v1/ports") {
-        return json(await portPayload());
+        return json(await portPayload(projectForRequest(url)));
       }
       if (request.method === "POST" && url.pathname === "/api/v1/worktrees") {
         const input = await body(request);
@@ -1948,7 +2007,7 @@ const server = Bun.serve<ControlSocketData>({
           return errorResponse("name and branch are required; startPoint is optional");
         }
         const worktree = createFleetWorktree(
-          repoRoot,
+          projectForRequest(url),
           input.name,
           input.branch,
           input.startPoint || "HEAD",
@@ -1963,11 +2022,12 @@ const server = Bun.serve<ControlSocketData>({
         if (!worktreePath || !isBuildMode(mode)) {
           return errorResponse("worktreePath and mode=debug|release are required");
         }
-        const worktrees = await getWorktrees(repoRoot);
+        const project = projects.forWorktree(worktreePath);
+        const worktrees = await getWorktrees(project);
         if (!worktrees.some((candidate) => candidate.path === worktreePath)) {
           return errorResponse("Unknown worktree path");
         }
-        return json(await nativeBuildPlan(worktreePath, mode, simulatorUdid));
+        return json(await nativeBuildPlan(project, worktreePath, mode, simulatorUdid));
       }
       if (request.method === "POST" && url.pathname === "/api/v1/native-builds/ensure") {
         const input = await body(request);
@@ -1978,9 +2038,20 @@ const server = Bun.serve<ControlSocketData>({
         ) {
           return errorResponse("worktreePath, simulatorUdid, and mode=debug|release are required");
         }
-        const worktrees = await getWorktrees(repoRoot);
+        const project = projects.forWorktree(input.worktreePath);
+        const worktrees = await getWorktrees(project);
         if (!worktrees.some((candidate) => candidate.path === input.worktreePath)) {
           return errorResponse("Unknown worktree path");
+        }
+        for (const lane of activeLanes()) {
+          const device = sessionPlatform(lane) === "android"
+            ? await serialForAvd(lane.simulatorUdid)
+            : lane.simulatorUdid;
+          if (device !== input.simulatorUdid && lane.simulatorUdid !== input.simulatorUdid) continue;
+          if (laneProject(lane).root !== project.root) {
+            return errorResponse("This device belongs to a lane in another project", 409);
+          }
+          assertDeviceFree(lane.simulatorUdid, requestIdentity(request));
         }
         await assertDiskFloor(input.worktreePath);
         const id = `native-${input.mode}-${input.simulatorUdid.slice(0, 8)}-${Date.now().toString(36)}`;
@@ -1993,11 +2064,11 @@ const server = Bun.serve<ControlSocketData>({
           startedAt: new Date().toISOString(),
         };
         nativeEnsureJobs.set(id, job);
-        const installation = FRAMEWORK === "one"
+        const installation = project.framework === "one"
           ? oneInstallations.ensure(job, requestIdentity(request), (options) =>
-              ensureOneApp(job.worktreePath, job.simulatorUdid, job.mode, options),
+              ensureOneApp(project, job.worktreePath, job.simulatorUdid, job.mode, options),
             )
-          : ensureNativeShell(job.worktreePath, job.simulatorUdid, job.mode, { force: input.force === true });
+          : ensureNativeShell(project, job.worktreePath, job.simulatorUdid, job.mode, { force: input.force === true });
         invalidateStatus();
         void installation.then(
           (result) => {
@@ -2176,7 +2247,10 @@ const server = Bun.serve<ControlSocketData>({
         return errorResponse("Method not allowed", 405);
       }
       if (request.method === "GET" && url.pathname === "/api/v1/lanes") {
-        return json({ lanes: await listedSessions(loadState().sessions) });
+        const sessions = loadState().sessions;
+        const project = url.searchParams.has("worktreePath") ? projectForRequest(url) : undefined;
+        const lanes = project ? sessions.filter((session) => session.projectRoot === project.root) : sessions;
+        return json({ lanes: await listedSessions(lanes) });
       }
       const screenshotMatch = url.pathname.match(
         /^\/api(?:\/v1)?\/simulators\/([A-F0-9-]+)\/screenshot$/i,
@@ -2275,7 +2349,7 @@ const server = Bun.serve<ControlSocketData>({
         let metroEnv: MetroEnv;
         try {
           metroEnv = validateMetroEnv(input.env);
-          if (FRAMEWORK === "one" && Object.keys(metroEnv).length) {
+          if (projects.forWorktree(input.worktreePath).framework === "one" && Object.keys(metroEnv).length) {
             return errorResponse("One lanes embed the app and cannot use Metro --env variables");
           }
         } catch (error) {
@@ -2397,6 +2471,7 @@ const server = Bun.serve<ControlSocketData>({
       }
       return errorResponse("Not found", 404);
     } catch (error) {
+      if (error instanceof ProjectResolutionError) return errorResponse(error, 400);
       console.error(error);
       return errorResponse(error, error instanceof HttpError ? error.status : statusFromError(error));
     }
@@ -2453,6 +2528,18 @@ console.log(`${PROJECT_CONFIG.projectName} Sim Fleet: http://${server.hostname}:
 console.log(`Simulator transport: ${browserControl.url}`);
 console.log(`Repository: ${repoRoot}`);
 console.log(`State: ${FLEET_CONFIG.stateDirectory}`);
+
+for (const project of FLEET_CONFIG.managesUnbootedDevices ? projects.all() : []) {
+  const source = {
+    directory: legacyStateDirectory(project),
+    projectRoot: project.root,
+    projectName: project.name,
+  };
+  const outcome = migrateLegacyStateDirectory(FLEET_CONFIG.stateDirectory, source);
+  if (outcome.status === "migrated") {
+    console.log(`Merged state from ${source.directory}: ${outcome.sessions.length} live lanes`);
+  }
+}
 
 /**
  * Auto-slim: every device is slim unless someone explicitly opted it out.
@@ -2512,7 +2599,7 @@ async function autoSlimTick(): Promise<void> {
       getAndroidToolchain(),
     ]);
     const stockKeepers: StockKeepers = {
-      stockPoolNames: stockPoolMembers(projectLanes()),
+      stockPoolNames: stockPoolMembers(fleetPools()),
       stockLaneDeviceIds: devicesHeldByStockLanes(loadState().sessions),
       optedOutDeviceIds: new Set(slimOptOuts().map((entry) => entry.deviceId)),
     };

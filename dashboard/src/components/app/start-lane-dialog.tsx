@@ -8,6 +8,7 @@ import { api } from "@/lib/api";
 import type { Device } from "@/lib/devices";
 import { fleet, refresh } from "@/lib/fleet-store";
 import { shortPath } from "@/lib/format";
+import { projectConfig, worktreeLabel } from "@/lib/projects";
 import type { Status } from "@/lib/types";
 import { ui } from "@/lib/ui-store";
 
@@ -47,17 +48,23 @@ function LaneForm({
   onClose: () => void;
 }) {
   const ids = { worktree: useId(), device: useId(), env: useId(), mode: useId(), hint: useId(), error: useId() };
-  const environments = useMemo(() => Object.keys(status.config.variants), [status]);
   const laneByWorktree = useMemo(() => new Map(status.sessions.map((lane) => [lane.worktreePath, lane])), [status]);
   const worktrees = status.worktrees;
 
-  const [worktree, setWorktree] = useState(
-    () => worktrees.find((candidate) => !laneByWorktree.has(candidate.path))?.path ?? worktrees[0]?.path ?? "",
-  );
-  const one = status.config.framework === "one";
+  const [worktree, setWorktree] = useState(() => {
+    const android = devices.some((candidate) => candidate.id === initialDeviceId && candidate.platform === "android");
+    const compatible = android
+      ? worktrees.filter((candidate) => projectConfig(status, candidate.projectRoot).framework !== "one")
+      : worktrees;
+    return compatible.find((candidate) => !laneByWorktree.has(candidate.path))?.path ?? compatible[0]?.path ?? "";
+  });
+  const project = projectConfig(status, worktrees.find((candidate) => candidate.path === worktree)?.projectRoot);
+  const environments = Object.keys(project.variants);
+  const one = project.framework === "one";
   const availableDevices = one ? devices.filter((candidate) => candidate.platform === "ios") : devices;
   const [device, setDevice] = useState(() => availableDevices.find((candidate) => candidate.id === initialDeviceId)?.id ?? "");
-  const [environment, setEnvironment] = useState(environments[0] ?? "");
+  const [chosenEnvironment, setEnvironment] = useState("");
+  const environment = environments.includes(chosenEnvironment) ? chosenEnvironment : environments[0] ?? "";
   const [mode, setMode] = useState<"debug" | "release">("debug");
   const usesMetro = !one && mode === "debug";
   const [error, setError] = useState<string | null>(null);
@@ -65,7 +72,7 @@ function LaneForm({
 
   const selectedDevice = availableDevices.find((candidate) => candidate.id === device) ?? null;
   const androidSelected = selectedDevice?.platform === "android";
-  const variant = status.config.variants[environment]?.[mode];
+  const variant = project.variants[environment]?.[mode];
 
   const chooseDevice = (id: string) => {
     setDevice(id);
@@ -109,7 +116,7 @@ function LaneForm({
           <SelectContent>
             {worktrees.map((candidate) => (
               <SelectItem key={candidate.path} value={candidate.path}>
-                <span className="font-mono">{candidate.branch}</span>
+                <span className="font-mono">{worktreeLabel(status, candidate)}</span>
                 <span className="text-muted-foreground">
                   {" "}· {shortPath(candidate.path)}
                   {laneByWorktree.has(candidate.path) ? " · has lane" : ""}
@@ -121,7 +128,7 @@ function LaneForm({
       </Field>
 
       <Field id={ids.device} label="Device">
-        <Select value={device} onValueChange={chooseDevice}>
+        <Select value={selectedDevice?.id ?? ""} onValueChange={chooseDevice}>
           <SelectTrigger id={ids.device} className={triggerClass}>
             <SelectValue placeholder={one ? "Choose a simulator" : "Choose a simulator or emulator"} />
           </SelectTrigger>

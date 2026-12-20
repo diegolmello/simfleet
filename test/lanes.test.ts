@@ -13,9 +13,12 @@ import {
   laneStopRefusal,
   iosLaneCandidates,
   pickLaneDevice,
+  laneAgentDeviceStateDirectory,
+  agentDeviceStateRoots,
   occupiesSlot,
   stockPoolMembers,
 } from "../src/lanes";
+import { DEFAULT_PROJECT } from "../src/config";
 import { nativeIdentifierFor } from "../src/native";
 
 const me = { agent: "claude", sessionId: "me" };
@@ -246,8 +249,8 @@ describe("lane slots", () => {
 
 describe("lane app id", () => {
   test("is the bundle identifier on iOS and the Android package on Android", () => {
-    expect(nativeIdentifierFor("ios", "release")).toBe("com.example.fixture");
-    expect(nativeIdentifierFor("android", "release")).toBe("com.example.fixture.android");
+    expect(nativeIdentifierFor(DEFAULT_PROJECT, "ios", "release")).toBe("com.example.fixture");
+    expect(nativeIdentifierFor(DEFAULT_PROJECT, "android", "release")).toBe("com.example.fixture.android");
   });
 });
 
@@ -274,10 +277,42 @@ describe("agent-device environment", () => {
 describe("agent-device state directory", () => {
   test("is created per lane under the fleet state directory", () => {
     const stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), "simfleet-lanes-"));
-    const directory = createAgentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1");
+    const directory = createAgentDeviceStateDirectory(
+      laneAgentDeviceStateDirectory({ id: "main-ABCDEF12-x1" }, stateRoot),
+    );
     expect(directory).toBe(agentDeviceStateDirectory(stateRoot, "main-ABCDEF12-x1"));
     expect(directory.startsWith(stateRoot)).toBe(true);
     expect(fs.statSync(directory).isDirectory()).toBe(true);
     fs.rmSync(stateRoot, { recursive: true, force: true });
+  });
+
+  test("stays where a lane recorded it, so a lane from an older state folder keeps its daemon", () => {
+    const stateRoot = "/state/simfleet";
+    const legacyDirectory = "/state/legacy Sim Fleet/agent-device/old-lane";
+
+    expect(
+      laneAgentDeviceStateDirectory({ id: "old-lane", agentDeviceStateDir: legacyDirectory }, stateRoot),
+    ).toBe(legacyDirectory);
+    expect(laneAgentDeviceStateDirectory({ id: "new-lane" }, stateRoot)).toBe(
+      "/state/simfleet/agent-device/new-lane",
+    );
+  });
+
+  test("lists the default root, each migrated root and every root a live lane records, once each", () => {
+    expect(
+      agentDeviceStateRoots(
+        [
+          { id: "new-lane" },
+          { id: "old-lane", agentDeviceStateDir: "/state/legacy Sim Fleet/agent-device/old-lane" },
+          { id: "other-old-lane", agentDeviceStateDir: "/state/legacy Sim Fleet/agent-device/other-old-lane" },
+        ],
+        "/state/simfleet",
+        ["/state/legacy Sim Fleet", "/state/older Sim Fleet"],
+      ),
+    ).toEqual([
+      "/state/simfleet/agent-device",
+      "/state/legacy Sim Fleet/agent-device",
+      "/state/older Sim Fleet/agent-device",
+    ]);
   });
 });

@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { FRAMEWORK, PROJECT_CONFIG, androidPackageFor, getVariant } from "./config";
+import { DEFAULT_PROJECT, type Variant } from "./config";
+import type { Project } from "./project";
 import { claimedEmulatorConsolePorts, holdingPorts } from "./emulator-ports";
 import type { FleetSession } from "./state";
 import { getProcesses, run } from "./system";
@@ -537,12 +538,12 @@ export function projectAvdslimArgs(configured: string[] = []): string[] {
   return configured.filter((arg) => !HELP_FLAGS.has(arg));
 }
 
-async function slimAndVerify(avdslim: string, adbPath: string, serial: string): Promise<void> {
+async function slimAndVerify(project: Project, avdslim: string, adbPath: string, serial: string): Promise<void> {
   const failures: string[] = [];
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const result = await run(
       avdslim,
-      ["on", serial, ...projectAvdslimArgs(PROJECT_CONFIG.android?.avdslimArgs)],
+      ["on", serial, ...projectAvdslimArgs(project.config.android?.avdslimArgs)],
       { timeoutMs: 180_000 },
     );
     const state = await readAvdSlimState(adbPath, serial);
@@ -556,6 +557,7 @@ export async function emulatorAction(
   action: EmulatorAction,
   avd: string,
   options: EmulatorActionOptions = {},
+  project: Project = DEFAULT_PROJECT,
 ): Promise<void> {
   await requireInstalledAvd(avd);
   const toolchain = await toolchainOrThrow();
@@ -597,6 +599,7 @@ export async function emulatorAction(
     if (options.stock) return;
     // Already running: slim and verify in place, exactly like a fresh boot would.
     await slimAndVerify(
+      project,
       avdslim,
       toolchain.adbPath,
       await waitForBoot(toolchain.adbPath, avd, 180_000),
@@ -604,7 +607,7 @@ export async function emulatorAction(
     return;
   }
 
-  const extraArgs = projectAvdslimArgs(PROJECT_CONFIG.android?.avdslimArgs);
+  const extraArgs = projectAvdslimArgs(project.config.android?.avdslimArgs);
   const args = ["start", avd, ...extraArgs];
   // avdslim defaults to 1536 MB, which leaves API 34+ images swapping ~600 MB
   // to zram and janky to drive; 2048 MB keeps them responsive.
@@ -621,7 +624,7 @@ export async function emulatorAction(
   // fleet confirms boot and slim state itself.
   const bootedSerial = await waitForBoot(toolchain.adbPath, avd, 240_000);
   if (options.stock) return;
-  await slimAndVerify(avdslim, toolchain.adbPath, bootedSerial);
+  await slimAndVerify(project, avdslim, toolchain.adbPath, bootedSerial);
 }
 
 async function screenSize(
@@ -885,8 +888,12 @@ async function pinDebugHttpHost(
   if (write.exitCode !== 0) throw commandError(write, "Could not set the app's Metro host");
 }
 
-async function launcherComponent(adbPath: string, serial: string, packageName: string): Promise<string> {
-  const configured = PROJECT_CONFIG.android?.activity;
+async function launcherComponent(
+  adbPath: string,
+  serial: string,
+  packageName: string,
+  configured: string | undefined,
+): Promise<string> {
   if (configured) return configured.includes("/") ? configured : `${packageName}/${configured}`;
   const resolved = await adb(adbPath, [
     "-s",
@@ -916,11 +923,9 @@ async function devClientScheme(
   adbPath: string,
   serial: string,
   packageName: string,
-  session: FleetSession
+  session: FleetSession,
+  variant: Variant & { legacySchemes?: string[] },
 ): Promise<string> {
-  const variant = getVariant(session.environment, session.mode) as ReturnType<typeof getVariant> & {
-    legacySchemes?: string[];
-  };
   const dump = await adb(adbPath, ["-s", serial, "shell", "dumpsys", "package", packageName]);
   const registered = new Set(
     [...dump.stdout.matchAll(/Scheme:\s*"([^"]+)"/g)].map((match) => match[1])
@@ -946,10 +951,11 @@ async function devClientScheme(
  */
 export async function configureAndLaunchAndroid(
   session: FleetSession,
+  project: Project,
 ): Promise<{ serial: string; package: string; scheme: string | null }> {
   if (session.port === null) throw new Error("A debug lane requires a Metro port");
   const { adbPath, serial } = await requireSerial(session.simulatorUdid);
-  const packageName = androidPackageFor(session.mode);
+  const packageName = project.androidPackageFor(session.mode);
   const installed = await adb(adbPath, ["-s", serial, "shell", "pm", "path", packageName]);
   if (!installed.stdout.includes("package:")) {
     throw new DeviceStateError(
@@ -965,16 +971,27 @@ export async function configureAndLaunchAndroid(
   ]);
   if (reverse.exitCode !== 0) throw commandError(reverse, "adb reverse failed");
   await adb(adbPath, ["-s", serial, "shell", "am", "force-stop", packageName]);
-  if (FRAMEWORK === "react-native") {
+  if (project.framework === "react-native") {
     await pinDebugHttpHost(adbPath, serial, packageName, session.port);
-    const component = await launcherComponent(adbPath, serial, packageName);
+    const component = await launcherComponent(
+      adbPath,
+      serial,
+      packageName,
+      project.config.android?.activity,
+    );
     const launch = await adb(adbPath, ["-s", serial, "shell", "am", "start", "-W", "-n", component]);
     if (launch.exitCode !== 0 || /Error:/.test(launch.stdout)) {
       throw Object.assign(commandError(launch, "Android launch failed"), { status: 409 });
     }
     return { serial, package: packageName, scheme: null };
   }
-  const scheme = await devClientScheme(adbPath, serial, packageName, session);
+  const scheme = await devClientScheme(
+    adbPath,
+    serial,
+    packageName,
+    session,
+    project.getVariant(session.environment, session.mode),
+  );
   const bundleUrl = encodeURIComponent(`http://127.0.0.1:${session.port}`);
   const launch = await adb(adbPath, [
     "-s",
