@@ -1,6 +1,8 @@
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
+import type { LaneKind } from "./lanes";
+import type { DevicePlatform } from "./state";
 
 const { mainCheckoutFor } = require("./git-checkout.cjs") as {
   mainCheckoutFor: (directory: string) => string | null;
@@ -130,12 +132,61 @@ export function resolveProjectRoot(start: string): string {
   return main && hasProjectConfig(main) ? main : directory;
 }
 
-export function loadProjectConfig(projectRoot: string): ProjectConfigFile {
-  const projectConfigPath = path.join(projectRoot, PROJECT_CONFIG_RELATIVE_PATH);
-  const config = JSON.parse(fs.readFileSync(projectConfigPath, "utf8")) as ProjectConfigFile;
-  if (config.schemaVersion !== 1) {
+export type LanesConfig = NonNullable<ProjectConfigFile["lanes"]>;
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
+}
+
+export const LANE_POOL_KEYS: Record<DevicePlatform, Record<LaneKind, keyof LanesConfig>> = {
+  ios: { slim: "iosSimulators", stock: "iosStockSimulators", tablet: "iosTabletSimulators" },
+  android: { slim: "androidAvds", stock: "androidStockAvds", tablet: "androidTabletAvds" },
+};
+
+const LANE_POOL_NAMES = Object.values(LANE_POOL_KEYS).flatMap((pools) => Object.values(pools));
+
+function parseLanes(lanes: unknown, projectConfigPath: string): LanesConfig | undefined {
+  if (lanes === undefined || lanes === null) return undefined;
+  if (typeof lanes !== "object" || Array.isArray(lanes)) {
+    throw new Error(`lanes in ${projectConfigPath} must be an object of device name lists`);
+  }
+  const declaredPools = lanes as Record<string, unknown>;
+  const pools: LanesConfig = {};
+  for (const pool of LANE_POOL_NAMES) {
+    const deviceNames = declaredPools[pool];
+    if (deviceNames === undefined) continue;
+    if (!isStringList(deviceNames)) {
+      throw new Error(`lanes.${pool} in ${projectConfigPath} must be a list of device names`);
+    }
+    pools[pool] = deviceNames;
+  }
+  return pools;
+}
+
+function unknownPoolKeys(declaredLanes: unknown): string[] {
+  if (typeof declaredLanes !== "object" || declaredLanes === null) return [];
+  const poolNames: string[] = LANE_POOL_NAMES;
+  return Object.keys(declaredLanes).filter((key) => !poolNames.includes(key) && !key.startsWith("_"));
+}
+
+type UncheckedProjectConfigFile = Omit<ProjectConfigFile, "lanes"> & { lanes?: unknown };
+
+function readUncheckedProjectConfigFile(projectConfigPath: string): UncheckedProjectConfigFile {
+  const config = JSON.parse(fs.readFileSync(projectConfigPath, "utf8")) as UncheckedProjectConfigFile | null;
+  if (config?.schemaVersion !== 1) {
     throw new Error(`Unsupported simulator fleet project schema in ${projectConfigPath}`);
   }
+  return config;
+}
+
+function readProjectConfigFile(projectConfigPath: string): ProjectConfigFile {
+  const config = readUncheckedProjectConfigFile(projectConfigPath);
+  return { ...config, lanes: parseLanes(config.lanes, projectConfigPath) };
+}
+
+export function loadProjectConfig(projectRoot: string): ProjectConfigFile {
+  const projectConfigPath = path.join(projectRoot, PROJECT_CONFIG_RELATIVE_PATH);
+  const config = readProjectConfigFile(projectConfigPath);
   for (const [mode, shell] of Object.entries(config.nativeShells)) {
     if (config.nativeAuth && !config.nativeAuth.allowedAppIdentifiers.includes(shell.bundleId)) {
       throw new Error(
@@ -163,9 +214,54 @@ export function loadProjectConfig(projectRoot: string): ProjectConfigFile {
   return config;
 }
 
+export function projectLanesReader(
+  projectRoot: string,
+  initialLanes: LanesConfig | undefined,
+): () => LanesConfig | undefined {
+  const projectConfigPath = path.join(projectRoot, PROJECT_CONFIG_RELATIVE_PATH);
+  let lastValidLanes = initialLanes;
+  let lastWarnedProblem: string | null = null;
+  const keepPreviousPools = (problem: string) => {
+    if (problem !== lastWarnedProblem) console.warn(`[sim-fleet] keeping the previous lane pools; ${problem}`);
+    lastWarnedProblem = problem;
+  };
+  let lastWarnedUnknownKeys = "";
+  const warnUnknownPoolKeys = (unknownKeys: string[]) => {
+    const listedKeys = unknownKeys.join(", ");
+    if (listedKeys && listedKeys !== lastWarnedUnknownKeys) {
+      console.warn(
+        `[sim-fleet] ignoring lanes keys that name no pool in ${projectConfigPath}: ${listedKeys}. Pools are ${LANE_POOL_NAMES.join(", ")}; start a key with _ to mark it a comment`,
+      );
+    }
+    lastWarnedUnknownKeys = listedKeys;
+  };
+  return () => {
+    let lanes: LanesConfig | undefined;
+    try {
+      const config = readUncheckedProjectConfigFile(projectConfigPath);
+      lanes = parseLanes(config.lanes, projectConfigPath);
+      warnUnknownPoolKeys(unknownPoolKeys(config.lanes));
+    } catch (error) {
+      keepPreviousPools(`reading ${projectConfigPath} failed: ${error}`);
+      return lastValidLanes;
+    }
+    if (!lanes && lastValidLanes) {
+      keepPreviousPools(
+        `${projectConfigPath} declares no lanes. "lanes": {} drops every fixed pool; slim lanes then use any device outside a pool`,
+      );
+      return lastValidLanes;
+    }
+    lastValidLanes = lanes;
+    lastWarnedProblem = null;
+    return lanes;
+  };
+}
+
 export const PROJECT_ROOT = resolveProjectRoot(process.env.SIM_FLEET_PROJECT_ROOT || process.cwd());
 const projectConfig = loadProjectConfig(PROJECT_ROOT);
-export const PROJECT_CONFIG = projectConfig;
+const { lanes: startupLanes, ...projectConfigWithoutLanes } = projectConfig;
+export const PROJECT_CONFIG = projectConfigWithoutLanes;
+export const projectLanes = projectLanesReader(PROJECT_ROOT, startupLanes);
 export const FRAMEWORK: Framework = projectConfig.framework || "expo";
 
 /**

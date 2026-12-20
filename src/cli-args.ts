@@ -1,4 +1,5 @@
 import path from "node:path";
+import { parseMetroEnvAssignments, type MetroEnv } from "./metro-env";
 
 export class UsageError extends Error {}
 
@@ -10,9 +11,10 @@ export type LaneUpArgs = {
   tablet: boolean;
   shellExport: boolean;
   waitSeconds?: number;
+  metroEnv: MetroEnv;
 };
 
-const LANE_UP_VALUE_FLAGS = ["--wait", "--device"];
+const LANE_UP_VALUE_FLAGS = ["--wait", "--device", "--env"];
 
 function flagValue(argumentList: string[], name: string): string | undefined {
   const index = argumentList.indexOf(name);
@@ -22,6 +24,24 @@ function flagValue(argumentList: string[], name: string): string | undefined {
   return value;
 }
 
+function flagValues(argumentList: string[], name: string): string[] {
+  return argumentList.flatMap((argument, index) => {
+    if (argument !== name) return [];
+    const value = argumentList[index + 1];
+    if (value === undefined || value.startsWith("--")) throw new UsageError(`${name} needs a value`);
+    return [value];
+  });
+}
+
+function laneMetroEnv(argumentList: string[]): MetroEnv {
+  const assignments = flagValues(argumentList, "--env");
+  try {
+    return parseMetroEnvAssignments(assignments);
+  } catch (error) {
+    throw new UsageError(error instanceof Error ? error.message : String(error));
+  }
+}
+
 export function laneUpPrintsShellCode(rest: string[]): boolean {
   return rest.includes("--export");
 }
@@ -29,6 +49,7 @@ export function laneUpPrintsShellCode(rest: string[]): boolean {
 export function parseLaneUpArgs(rest: string[]): LaneUpArgs {
   const deviceFlag = flagValue(rest, "--device");
   const wait = flagValue(rest, "--wait");
+  const metroEnv = laneMetroEnv(rest);
   const waitSeconds = wait === undefined ? undefined : Number(wait);
   if (waitSeconds !== undefined && !Number.isFinite(waitSeconds)) {
     throw new UsageError(`--wait takes seconds, got ${wait}`);
@@ -53,6 +74,7 @@ export function parseLaneUpArgs(rest: string[]): LaneUpArgs {
     tablet: rest.includes("--tablet"),
     shellExport: laneUpPrintsShellCode(rest),
     ...(waitSeconds === undefined ? {} : { waitSeconds }),
+    metroEnv,
   };
 }
 

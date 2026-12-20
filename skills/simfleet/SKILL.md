@@ -93,7 +93,7 @@ the HTTP/WebSocket contract.
 Run `lane up` to claim a device. Metro-backed lanes also get a leased port.
 
 ```bash
-eval "$(simfleet lane up ios --export)"   # or: android  [environment] [--device <udid|avd>] [--stock] [--tablet] [--wait <seconds>]
+eval "$(simfleet lane up ios --export)"   # or: android  [environment] [--device <udid|avd>] [--stock] [--tablet] [--env KEY=VALUE] [--wait <seconds>]
 simfleet lane device ios snapshot -i
 simfleet lane device ios press @e22 --settle
 eval "$(simfleet lane env --platform ios)" && agent-device ...   # other operations
@@ -133,8 +133,21 @@ Keychain, contacts, widgets, Siri; on Android camera, TalkBack/TTS, calendar), a
 iPad or Android tablet (always stock). Slim, stock, and tablet devices are separate pools listed in
 `.sim-fleet/project.json` (`lanes.iosSimulators`, `iosStockSimulators`, `iosTabletSimulators`,
 `androidAvds`, `androidStockAvds`, `androidTabletAvds`); a lane never converts one into another, and an
-explicit `deviceId` must be in the pool for the flags you pass. If a feature fails only on a slim
-device, re-check on a `--stock` lane before calling it an app bug.
+explicit `deviceId` must be in the pool for the flags you pass. The server re-reads these pools on
+every `lane up`, so a device added to the main checkout's project.json counts at once, with no
+server restart; one removed while a lane holds it stays with that lane until `lane down`. Add only
+devices you can lose: once a pool names a device, the fleet shuts it down when it sits idle with no
+lane or claim, and on iOS that covers every simulator with that name. If a feature fails only on a
+slim device, re-check on a `--stock` lane before calling it an app bug.
+
+Add `--env KEY=VALUE` (repeatable) when the JS bundle needs a build-time variable on this lane only,
+such as an e2e lane: `eval "$(simfleet lane up ios --env RUNNING_E2E_TESTS=true --export)"`. The
+variables go into this lane's Metro on top of the project's `metro.env`, stay through `lane switch`,
+and show as `metroEnv` in `lane up`, `lane list`, and the `/env` JSON, and as `Metro env: ...` on
+stderr of `lane up` and `lane env`. Each distinct `--env` set gets its own Metro transform cache, so a
+bundle never mixes inlined values from another lane. A worktree that already has a lane with other
+`--env` values refuses with 409: `lane down` first. Names simfleet sets itself (`NODE_ENV`,
+`METRO_PORT`, `TMPDIR`, `NODE_OPTIONS`, `EXPO_NO_*`) are refused.
 
 Fleet devices keep whatever the previous session left, so before handing a device out `lane up`
 checks it and repairs what it can, and reports both in `health` (`repaired`, `causes`, `skipped`):

@@ -42,7 +42,7 @@ function autoSlimOverride(entry: AutoSlimEntry | undefined, slimmed: boolean): D
         detail: "Booted outside the fleet and running for a while; Slim services reboots it into the slim profile",
       };
     case "opted-out":
-      return { level: "opted-out", label: "Stock by request", detail: "Restored or booted stock explicitly; auto-slim skips it until slimmed again" };
+      return { level: "opted-out", label: "Kept stock", detail: `Auto-slim skips it: ${entry.reason}` };
     case "unavailable":
       return { level: "stock", label: "Unslimmed", detail: entry.reason };
   }

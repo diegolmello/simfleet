@@ -11,6 +11,7 @@ import {
   getVariant,
   isAppEnvironment,
   isBuildMode,
+  projectLanes,
   type AppEnvironment,
   type BuildMode,
 } from "./config";
@@ -81,6 +82,7 @@ import {
   agentDeviceEnvironment,
   agentDeviceStateDirectory,
   createAgentDeviceStateDirectory,
+  devicesHeldByStockLanes,
   explicitLaneDevice,
   holdersOtherThan,
   laneAgentDeviceStateRoot,
@@ -89,10 +91,12 @@ import {
   laneStopRefusal,
   occupiesSlot,
   pickLaneDevice,
+  stockKeepReason,
   stockPoolMembers,
   type LaneDeviceCandidate,
   type LaneKind,
   type LaneSlot,
+  type StockKeepers,
 } from "./lanes";
 import { OneInstallations } from "./one-installations";
 import { acquireHealthyLane, createLaneAcquisitionQueue, UnhealthyLaneDeviceError } from "./lane-acquire";
@@ -113,6 +117,7 @@ import {
   nativeIdentifierFor,
 } from "./native";
 import { createFleetWorktree } from "./worktree";
+import { describeMetroEnv, sameMetroEnv, validateMetroEnv, type MetroEnv } from "./metro-env";
 import { type PlatformDevice, reapableDevices } from "./unattended";
 import { stopStaleAppductDaemons } from "./appduct";
 import {
@@ -713,6 +718,7 @@ type LaneInput = {
   bootedByLane?: boolean;
   stock?: boolean;
   tablet?: boolean;
+  metroEnv?: MetroEnv;
 };
 
 function replacesBootedLane(sessions: FleetSession[], input: LaneInput): boolean {
@@ -808,6 +814,7 @@ async function createLane(input: LaneInput): Promise<FleetSession> {
       : {}),
     ...(input.stock ? { stock: true } : {}),
     ...(input.tablet ? { tablet: true } : {}),
+    ...(input.metroEnv && Object.keys(input.metroEnv).length ? { metroEnv: input.metroEnv } : {}),
   };
   const session: FleetSession =
     port === null ? base : { ...base, metroPid: startMetro({ ...base, port }) };
@@ -1065,6 +1072,7 @@ type AcquireInput = {
   deviceId?: string;
   kind: LaneKind;
   owner: AgentIdentity;
+  metroEnv: MetroEnv;
 };
 
 /**
@@ -1107,16 +1115,23 @@ function reserveLane(
     if (existing && FRAMEWORK === "one" && oneInstallations.stopping(existing)) {
       throw new HttpError(`One lane ${existing.id} is stopping; run simfleet lane up again once it ends`, 409);
     }
+    if (existing && !sameMetroEnv(existing.metroEnv, input.metroEnv)) {
+      throw new HttpError(
+        `This worktree already has ${input.platform} lane ${existing.id} with Metro env ${describeMetroEnv(existing.metroEnv)}; pass the same --env or run simfleet lane down first`,
+        409,
+      );
+    }
     if (existing) return { session: existing, needsBoot: false, reused: true };
     const lanes = activeLanes();
     const devices = await laneDevices(input.platform);
-    const pool = lanePoolCandidates(devices, PROJECT_CONFIG.lanes, input.platform, input.kind);
+    const lanePools = projectLanes();
+    const pool = lanePoolCandidates(devices, lanePools, input.platform, input.kind);
     const candidates = input.deviceId
       ? [
           explicitLaneDevice(
             devices,
             pool,
-            PROJECT_CONFIG.lanes,
+            lanePools,
             input.platform,
             input.kind,
             input.deviceId,
@@ -1156,6 +1171,7 @@ function reserveLane(
       bootedByLane: needsBoot,
       stock: input.kind !== "slim",
       tablet: input.kind === "tablet",
+      metroEnv: input.metroEnv,
     });
     if (FRAMEWORK === "one") oneInstallations.beginPreparation(session);
     return { session, needsBoot, reused: false };
@@ -1254,6 +1270,7 @@ async function laneConnection(session: FleetSession) {
     ...(platform === "android" ? { serial } : {}),
     port: session.port,
     metroUrl: session.port === null ? null : `http://${FLEET_CONFIG.host}:${session.port}`,
+    metroEnv: session.metroEnv ?? {},
   };
 }
 
@@ -1404,7 +1421,7 @@ async function shutDownUnattendedDevices(): Promise<void> {
   const sessions = getAgentSessions();
   const lanes = loadState().sessions;
   const devices = FLEET_CONFIG.managesUnbootedDevices ? await bootedDevices() : [];
-  const reapable = reapableDevices(fleetBoots(), devices, PROJECT_CONFIG.lanes);
+  const reapable = reapableDevices(fleetBoots(), devices, projectLanes());
   const reapableIds = new Set(reapable.map((boot) => boot.deviceId));
   for (const deviceId of unattendedSince.keys()) {
     if (!reapableIds.has(deviceId)) unattendedSince.delete(deviceId);
@@ -2255,6 +2272,15 @@ const server = Bun.serve<ControlSocketData>({
         ) {
           return errorResponse("worktreePath and platform=ios|android are required");
         }
+        let metroEnv: MetroEnv;
+        try {
+          metroEnv = validateMetroEnv(input.env);
+          if (FRAMEWORK === "one" && Object.keys(metroEnv).length) {
+            return errorResponse("One lanes embed the app and cannot use Metro --env variables");
+          }
+        } catch (error) {
+          return errorResponse(error);
+        }
         await assertDiskFloor(input.worktreePath);
         const job = startLaneAcquireJob({
           worktreePath: input.worktreePath,
@@ -2263,6 +2289,7 @@ const server = Bun.serve<ControlSocketData>({
           deviceId: input.deviceId,
           kind: laneKindFor({ stock: input.stock === true, tablet: input.tablet === true }),
           owner,
+          metroEnv,
         });
         return json(
           { job, pollUrl: `/api/v1/lanes/acquire-jobs/${encodeURIComponent(job.id)}` },
@@ -2477,8 +2504,6 @@ async function autoSlimTick(): Promise<void> {
   if (autoSlimRunning) return;
   autoSlimRunning = true;
   try {
-    const optedOut = new Set(slimOptOuts().map((entry) => entry.deviceId));
-    const stockPool = stockPoolMembers(PROJECT_CONFIG.lanes);
     const processes = await getProcesses();
     const [simulators, simSlim, emulators, toolchain] = await Promise.all([
       getSimulators(processes),
@@ -2486,6 +2511,11 @@ async function autoSlimTick(): Promise<void> {
       getEmulators(processes).catch(() => []),
       getAndroidToolchain(),
     ]);
+    const stockKeepers: StockKeepers = {
+      stockPoolNames: stockPoolMembers(projectLanes()),
+      stockLaneDeviceIds: devicesHeldByStockLanes(loadState().sessions),
+      optedOutDeviceIds: new Set(slimOptOuts().map((entry) => entry.deviceId)),
+    };
     const report: AutoSlimEntry[] = [];
 
     for (const simulator of simulators) {
@@ -2493,10 +2523,9 @@ async function autoSlimTick(): Promise<void> {
       const slim = simSlim.devices.find((device) => device.udid === simulator.udid);
       if (!simSlim.installed || simSlim.stale || !slim || (slim.managedDisabled || 0) > 0) continue;
       const entry = { deviceId: simulator.udid, platform: "ios" as const };
-      if (stockPool.has(simulator.name)) {
-        report.push({ ...entry, status: "opted-out", reason: "in a stock lane pool" });
-      } else if (optedOut.has(simulator.udid)) {
-        report.push({ ...entry, status: "opted-out", reason: "restored or booted stock on request" });
+      const keptStockReason = stockKeepReason({ id: simulator.udid, name: simulator.name }, stockKeepers);
+      if (keptStockReason) {
+        report.push({ ...entry, status: "opted-out", reason: keptStockReason });
       } else if (simulator.uptimeSeconds !== null && simulator.uptimeSeconds <= IOS_FRESH_BOOT_SECONDS) {
         const status = autoSlimLaunch(simulator.udid, "ios", () =>
           runSimulatorAction("slim", simulator.udid)
@@ -2515,10 +2544,9 @@ async function autoSlimTick(): Promise<void> {
       if (emulator.state !== "Booted" || !emulator.avdSlim || emulator.avdSlim.slimmed) continue;
       if (emulatorOperations.has(emulator.avd)) continue;
       const entry = { deviceId: emulator.avd, platform: "android" as const };
-      if (stockPool.has(emulator.avd)) {
-        report.push({ ...entry, status: "opted-out", reason: "in a stock lane pool" });
-      } else if (optedOut.has(emulator.avd)) {
-        report.push({ ...entry, status: "opted-out", reason: "restored or booted stock on request" });
+      const keptStockReason = stockKeepReason({ id: emulator.avd, name: emulator.avd }, stockKeepers);
+      if (keptStockReason) {
+        report.push({ ...entry, status: "opted-out", reason: keptStockReason });
       } else if (!toolchain.avdslim.installed) {
         report.push({ ...entry, status: "unavailable", reason: "avdslim is not installed" });
       } else {

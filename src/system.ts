@@ -12,6 +12,7 @@ import {
   type AppEnvironment,
   type BuildMode,
 } from "./config";
+import { metroTempDirectory } from "./metro-env";
 import type { FleetSession } from "./state";
 
 type ProcessInfo = {
@@ -572,6 +573,8 @@ function metroCommand(session: FleetSession & { port: number }): [string, string
 
 export function startMetro(session: FleetSession & { port: number }): number {
   const [binary, args] = metroCommand(session);
+  const tempDirectory = metroTempDirectory(session.metroEnv);
+  fs.mkdirSync(tempDirectory, { recursive: true });
   const log = fs.openSync(session.logPath, "a");
   const child = spawn(
     binary,
@@ -587,7 +590,9 @@ export function startMetro(session: FleetSession & { port: number }): number {
           mode: session.mode,
           port: session.port,
         }),
+        ...session.metroEnv,
         METRO_PORT: String(session.port),
+        TMPDIR: tempDirectory,
         EXPO_NO_DOTENV: "1",
         EXPO_NO_INTERACTIVE: "1",
         // `expo start --localhost` binds whatever "localhost" resolves to, and

@@ -16,6 +16,7 @@ import {
 } from "./cli-args";
 import { controls, withSubagent, type AgentIdentity } from "./identity";
 import { acquireWhenFree, type LaneAcquireAttempt } from "./lane-wait";
+import { describeMetroEnv } from "./metro-env";
 import { fetchWithReconnect } from "./server-fetch";
 import {
   laneShellVariables,
@@ -55,6 +56,10 @@ function laneExportLine(connection: LaneConnection): string {
     ...laneShellVariables(connection),
     ...(subagent ? { SIMFLEET_SUBAGENT: subagent } : {}),
   });
+}
+
+function reportMetroEnv(connection: LaneConnection): void {
+  console.error(`Metro env: ${describeMetroEnv(connection.metroEnv)}`);
 }
 
 function identityHeaders(): Record<string, string> {
@@ -110,7 +115,8 @@ function usage(): never {
   simfleet sim rotate <udid> <orientation>
   simfleet sim open-url <udid> <url>
   simfleet sim shake <udid>
-  simfleet lane up [ios|android] [environment] [--device <id>] [--stock] [--tablet] [--wait <seconds>] [--export]
+  simfleet lane up [ios|android] [environment] [--device <id>] [--stock] [--tablet] [--env KEY=VALUE]...
+                   [--wait <seconds>] [--export]
                                       lease a free pool device and a Metro port when needed;
                                       a subagent sets SIMFLEET_SUBAGENT=<name> to get a lane of its own;
                                       checks the device and repairs what the last session left (lock screen,
@@ -119,7 +125,9 @@ function usage(): never {
                                       shows why) and reports it; a later passing check or a successful
                                       emu boot clears the mark; --device picks one pool device (udid or AVD);
                                       --stock uses an unslimmed device (push, photos, TalkBack, ...);
-                                      --tablet uses the (stock) tablet pool; when the pool is full it waits
+                                      --tablet uses the (stock) tablet pool; --env adds a variable to this
+                                      lane's Metro only (repeatable; kept by lane switch; a lane with other
+                                      --env values gets its own Metro transform cache); when the pool is full it waits
                                       for a device to free (default ${DEFAULT_LANE_WAIT_SECONDS}s); --export prints
                                       one shell export line instead of JSON, for eval "$(...)";
                                       on failure it prints false, so the eval fails too
@@ -266,8 +274,16 @@ const DEFAULT_LANE_WAIT_SECONDS = 1800;
 const LANE_RETRY_INTERVAL_MS = 10_000;
 
 async function laneUp(rest: string[]): Promise<unknown> {
-  const { platform, environment, deviceId, stock, tablet, shellExport, waitSeconds: requestedWait } =
-    parseLaneUpArgs(rest);
+  const {
+    platform,
+    environment,
+    deviceId,
+    stock,
+    tablet,
+    shellExport,
+    waitSeconds: requestedWait,
+    metroEnv,
+  } = parseLaneUpArgs(rest);
   const kind = tablet ? "tablet" : stock ? "stock" : "slim";
   const waitSeconds = requestedWait ?? DEFAULT_LANE_WAIT_SECONDS;
   if (!callerIdentity()) {
@@ -276,7 +292,15 @@ async function laneUp(rest: string[]): Promise<unknown> {
   const worktreePath = worktreeRoot();
   const attempt = async (): Promise<LaneAcquireAttempt> => {
     const job = await finishedJob(
-      await post("/api/v1/lanes/acquire", { worktreePath, platform, environment, deviceId, stock, tablet }),
+      await post("/api/v1/lanes/acquire", {
+        worktreePath,
+        platform,
+        environment,
+        deviceId,
+        stock,
+        tablet,
+        env: metroEnv,
+      }),
       1000,
     );
     if (!job) throw new Error("Lane acquire did not start a job");
@@ -294,6 +318,7 @@ async function laneUp(rest: string[]): Promise<unknown> {
       ),
   })) as LaneConnection & { skippedUnhealthy?: string[] };
   for (const skipped of acquired.skippedUnhealthy || []) console.error(`Skipped ${skipped}`);
+  reportMetroEnv(acquired);
   const exportLine = laneExportLine(acquired);
   if (shellExport) return exportLine;
   console.error(exportLine);
@@ -318,6 +343,7 @@ async function laneEnv(rest: string[]): Promise<string> {
   const { lanes } = (await request("/api/v1/lanes")) as { lanes: ListedLane[] };
   const lane = worktreeLane(lanes, worktreePath, platform, callerIdentity());
   const connection = (await request(`/api/v1/lanes/${encodeURIComponent(lane.id)}/env`)) as LaneConnection;
+  reportMetroEnv(connection);
   return laneExportLine(connection);
 }
 
