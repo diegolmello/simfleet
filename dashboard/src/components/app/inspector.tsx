@@ -54,6 +54,8 @@ export function Inspector({ device, screen, status }: { device: Device; screen: 
   const avdslimInstalled = status?.android.avdslim.installed ?? true;
   const simulatorViewer = status?.simulatorViewer?.app ?? "Simulator";
   const live = device.live;
+  const one = status?.config.framework === "one";
+  const lane = device.lane;
 
   const input = async (payload: Record<string, unknown>, key: string) => {
     setBusy(key);
@@ -160,20 +162,26 @@ export function Inspector({ device, screen, status }: { device: Device; screen: 
       <Separator />
 
       <Section title="Lane">
-        {device.lane ? (
-          <LanePanel device={device} onLog={() => setLogOpen(true)} onStop={() => setConfirmation({
-            title: `Stop lane ${device.lane?.branch}?`,
-            description: "Metro stops and the device is released for another worktree.",
+        {lane ? (
+          <LanePanel device={device} one={one} onLog={() => setLogOpen(true)} onStop={() => setConfirmation({
+            title: `Stop lane ${lane.branch}?`,
+            description: lane.port === null
+              ? "The device is released for another worktree."
+              : "Metro stops and the device is released for another worktree.",
             confirmLabel: "Stop lane",
             tone: "danger",
-            onConfirm: () => void stopLane(device.lane!),
+            onConfirm: () => void stopLane(lane),
           })} />
         ) : (
           <div className="space-y-2">
             <p className="text-sm text-muted-foreground">No lane on this device.</p>
-            <Button size="sm" variant="outline" className="press" onClick={() => ui.set({ laneDialog: { open: true, deviceId: device.id } })}>
-              Start a lane here
-            </Button>
+            {one && device.platform === "android" ? (
+              <p className="text-sm text-muted-foreground">One lanes require an iOS simulator.</p>
+            ) : (
+              <Button size="sm" variant="outline" className="press" onClick={() => ui.set({ laneDialog: { open: true, deviceId: device.id } })}>
+                Start a lane here
+              </Button>
+            )}
           </div>
         )}
       </Section>
@@ -265,7 +273,7 @@ export function Inspector({ device, screen, status }: { device: Device; screen: 
       </Section>
 
       <ConfirmDialog request={confirmation} onClose={() => setConfirmation(null)} />
-      {device.lane ? <LogDialog lane={device.lane} open={logOpen} onOpenChange={setLogOpen} /> : null}
+      {lane && lane.port !== null ? <LogDialog lane={lane} open={logOpen} onOpenChange={setLogOpen} /> : null}
     </aside>
   );
 }
@@ -313,9 +321,12 @@ function AndroidDetails({ device }: { device: Device }) {
   );
 }
 
-function LanePanel({ device, onLog, onStop }: { device: Device; onLog: () => void; onStop: () => void }) {
+function LanePanel({ device, one, onLog, onStop }: { device: Device; one: boolean; onLog: () => void; onStop: () => void }) {
   const lane = device.lane!;
   const [launching, setLaunching] = useState(false);
+  const needsInstall = one && !lane.healthy;
+  const worktreeArg = "'" + lane.worktreePath.replaceAll("'", "'\\''") + "'";
+  const launchLabel = lane.port === null ? "Launch the app with its embedded JS" : "Launch the app against this lane's Metro";
   return (
     <div className="space-y-2">
       <LaneChip lane={lane} />
@@ -328,16 +339,26 @@ function LanePanel({ device, onLog, onStop }: { device: Device; onLog: () => voi
         <Row label="App">
           <span className="font-mono">{lane.bundleId}</span>
         </Row>
-        <Row label="Metro">
-          <span className="tabular">{lane.mode === "release" ? "embedded bundle" : `port ${lane.port} · pid ${lane.metroPid ?? "—"}`}</span>
-        </Row>
+        {lane.port === null ? (
+          <Row label="JS bundle">Embedded</Row>
+        ) : (
+          <Row label="Metro">
+            <span className="tabular">port {lane.port} · pid {lane.metroPid ?? "—"}</span>
+          </Row>
+        )}
       </dl>
+      {needsInstall ? (
+        <div className="space-y-1 text-xs text-muted-foreground">
+          <p>Build and install the app before launching.</p>
+          <code className="block break-all">simfleet native ensure {worktreeArg} {lane.simulatorUdid} {lane.mode}</code>
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-1.5">
         <Button
           size="sm"
           className="press"
           disabled={!device.live || !lane.healthy || launching}
-          title={!device.live ? "Boot the device first" : !lane.healthy ? "Metro is not ready yet" : lane.mode === "release" ? "Install the cached shell with this lane's embedded JS" : "Launch the app against this lane's Metro"}
+          title={!device.live ? "Boot the device first" : needsInstall ? "Build and install the app first" : !lane.healthy ? "Metro is not ready yet" : launchLabel}
           onClick={() => {
             setLaunching(true);
             void launchLane(lane, device.name).finally(() => setLaunching(false));
@@ -346,10 +367,12 @@ function LanePanel({ device, onLog, onStop }: { device: Device; onLog: () => voi
           <PlayIcon data-icon="inline-start" />
           {launching ? "Launching…" : "Launch app"}
         </Button>
-        <Button size="sm" variant="outline" className="press" onClick={onLog}>
-          <FileTextIcon data-icon="inline-start" />
-          Log
-        </Button>
+        {lane.port !== null ? (
+          <Button size="sm" variant="outline" className="press" onClick={onLog}>
+            <FileTextIcon data-icon="inline-start" />
+            Metro log
+          </Button>
+        ) : null}
         <Button size="sm" variant="destructive" className="press" onClick={onStop}>
           <SquareIcon data-icon="inline-start" />
           Stop lane

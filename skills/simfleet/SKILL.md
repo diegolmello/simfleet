@@ -65,11 +65,10 @@ the HTTP/WebSocket contract.
   driving (`sim`/`emu` boot, shutdown, slim, restore, input, `ui`, screenshot) a device another live
   session holds fails with 409 naming the holder. A session idle for 30 minutes loses its lanes and
   claims; run `lane up` again when you come back.
-- **Lanes own ports.** A debug lane leases its Metro port from the environment's range; release lanes
-  embed JS and have no Metro. Never pick ports by hand, hash branch names into ports, or kill an
+- **Lanes own ports.** A React Native or Expo debug lane leases its Metro port from the environment's range.
+  Release lanes and One lanes embed JavaScript. Never pick ports by hand, hash branch names into ports, or kill an
   unknown Node/Metro process — inspect `ports`/`status` and stop the owning lane.
-- **Bundle identifiers are stable native identities**, never worktree identities. Environments
-  (development/staging/preprod/production) select runtime JS config and never force a native build.
+- **Bundle identifiers are stable native identities**, never worktree identities. Metro-backed lanes select environments at runtime. One builds use the lane's environment.
 - **JS-first.** For ordinary React Native changes: start a lane, wait for Metro, launch. Build natively
   only when native inputs changed, and only through `native plan` / `native ensure` (fingerprinted,
   single-flight, shared across agents) — never `expo run:ios`, CocoaPods, Xcode, or Gradle directly.
@@ -91,7 +90,7 @@ the HTTP/WebSocket contract.
 
 ## Run a worktree on a device
 
-One command gives this session a device and a Metro port nobody else holds:
+Run `lane up` to claim a device. Metro-backed lanes also get a leased port.
 
 ```bash
 eval "$(simfleet lane up ios --export)"   # or: android  [environment] [--device <udid|avd>] [--stock] [--tablet] [--env KEY=VALUE] [--wait <seconds>]
@@ -121,8 +120,8 @@ Pass a specific pool device with `--device <udid|avd>` (for example `simfleet la
 9215283A-...`); do not pad positionals with `""` to reach it.
 
 Run it from inside the worktree. It starts the server if needed, picks a device from the project's pool
-that no other session holds (a shut-down one, or one this session already claims), claims it, leases a
-Metro port, starts Metro, boots the device, and prints JSON on stdout with `laneId`, `deviceId`
+that no other session holds (a shut-down one, or one this session already claims), claims it, and boots
+the device. For Metro-backed lanes it leases a port and starts Metro. It prints JSON with `laneId`, `deviceId`
 (`serial` on Android), `port`, `metroUrl`, `appId` (the iOS bundle id or the Android package), and
 `agentDeviceStateDir`. Running it again returns the same lane. It never takes a device another session
 holds or one booted outside the fleet, and it never creates one: when every pool device is taken it
@@ -171,7 +170,7 @@ runs `simfleet lane up <platform> --device <id>`, which checks it again and clea
 passes; a successful `simfleet emu boot <avd>` also clears a boot-timeout mark. Report an unhealthy device to the user with
 its causes; do not try to work around it.
 
-Then install the app on that device if it is missing, and launch it against the lane's Metro:
+For a Metro-backed lane, install the app if it is missing, then launch it and wait for its bundle.
 
 ```bash
 simfleet lane launch [lane-id] --wait   # points the app at the lane's Metro, (re)starts it, blocks until the JS bundle loaded
@@ -182,14 +181,14 @@ simfleet lane open-url [lane-id] <path-or-url>
 Without a lane id, `launch`, `wait`, `log`, `stop` and `open-url` act on this worktree's lane; add
 `--platform ios|android` when the worktree holds one of each. `-h` after any subcommand prints its usage.
 
-Wait for the bundle with `lane launch --wait` or `lane wait`, never by grepping `lane log`: Metro
+On Metro-backed lanes, wait for the bundle with `lane launch --wait` or `lane wait`, never by grepping `lane log`: Metro
 prints no "100%" line, and a failed build prints the same `BUNDLE ./index.js` line as a finished one.
 `lane wait` exits 0 once the app loaded its bundle since the latest `lane launch`, and non-zero with
 the Metro bundling error, "Metro exited", or a timeout.
 
 - Build natively only through `native plan` / `native ensure <abs-worktree> <deviceId|serial> debug`,
   then `lane launch`. The lane's `deviceId` (iOS) or `serial` (Android) picks the platform.
-- The native fingerprint covers `ios/` or `android/` (tracked and untracked, minus ignored files),
+- For cached builds, the native fingerprint covers `ios/` or `android/` (tracked and untracked, minus ignored files),
   root manifests and lockfiles, `patches/`, the native folders and podspecs of every package.json
   dependency, workspace packages included, and the native folders of every Expo local module (each
   folder under `modules/`, or `expo.autolinking.nativeModulesDir`). JS never changes it. If `native ensure` still reuses a
@@ -198,6 +197,15 @@ the Metro bundling error, "Metro exited", or a timeout.
 - iOS: Expo projects are prebuilt first; `framework: "react-native"` projects build the checked-in
   `ios/` as is, run CocoaPods only when `Pods/Manifest.lock` differs from `Podfile.lock`, and use the
   scheme named after the app project (override with `nativeShells.<mode>.xcodeScheme`).
+- One iOS projects set `framework: "one"` and configure both `nativeShells` modes with an empty
+  `scheme`, an `appName` matching `.one/native/ios-simulator/<appName>.app`, and the app's
+  `bundleId`. Keep the required environment `portRange` entries, which One does not use. Start the
+  simulator with `simfleet lane up ios`, then run
+  `simfleet native ensure <worktreePath> <udid> debug` with the lane's worktree, simulator UDID and mode.
+  This always rebuilds with `bun run build:ios` using the lane's environment and installs the app.
+  Rerun it after source changes or a SimFleet server restart. `simfleet lane launch --wait`
+  waits only for `simctl launch` to succeed. One has no Metro or JavaScript bundle wait, and this
+  flow supports iOS only.
 - Android (`framework: "react-native"` only): `:app:assemble<Mode>` for the host ABI; a differently
   signed copy already on the device is uninstalled, then replaced.
 - Never start Metro yourself; the lane's Metro is the only one this worktree should use.
@@ -233,7 +241,7 @@ one to free; do not hand-roll sleep loops around it.
 
 ### Compare two worktrees (A/B) on one lane
 
-A lane can move between worktrees without giving up its device, claim, lane id, agent-device state,
+A Metro-backed lane can move between worktrees without giving up its device, claim, lane id, agent-device state,
 or Metro port. `lane switch` stops the lane's Metro, starts Metro from the other worktree on the same
 port, and prints the two commands that follow; the app's data and the signed-in user stay.
 

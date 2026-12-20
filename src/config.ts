@@ -13,7 +13,7 @@ export const BUILD_MODES = ["debug", "release"] as const;
 
 export type AppEnvironment = (typeof APP_ENVIRONMENTS)[number];
 export type BuildMode = (typeof BUILD_MODES)[number];
-export type Framework = "expo" | "react-native";
+export type Framework = "expo" | "react-native" | "one";
 
 type Variant = {
   appName: string;

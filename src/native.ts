@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { androidPackageInstalled, installApk, installedApkMatches } from "./android";
 import {
   FLEET_CONFIG,
@@ -15,6 +16,7 @@ import {
   type AppEnvironment,
   type BuildMode,
 } from "./config";
+import { createKeyedQueue } from "./keyed-queue";
 import { run } from "./system";
 
 const require = createRequire(import.meta.url);
@@ -64,6 +66,7 @@ export type NativeBuildPlan = {
 };
 
 const buildOperations = new Map<string, Promise<string>>();
+const serializeOneBuild = createKeyedQueue();
 
 function nativeRunOptions(
   platform: NativePlatform,
@@ -168,6 +171,10 @@ export async function nativeBuildPlan(
   deviceId?: string,
 ): Promise<NativeBuildPlan> {
   const platform = deviceId ? platformForDevice(deviceId) : "ios";
+  const one = FRAMEWORK === "one";
+  if (one && platform !== "ios") {
+    throw new Error("One native builds support iOS simulators only");
+  }
   const configuration = configurationFor(mode);
   const context: NativeContext = {
     platform,
@@ -175,10 +182,11 @@ export async function nativeBuildPlan(
     fingerprintHash: "pending",
     runOptions: nativeRunOptions(platform, configuration),
   };
-  const fingerprint = await provider.calculateFingerprintHash(context);
+  const fingerprint = one ? "uncached" : await provider.calculateFingerprintHash(context);
   context.fingerprintHash = fingerprint;
-  const entry = provider._testing.entryDirectory(context);
-  const artifactPath = provider._testing.cachedApp(entry);
+  const artifactPath = one
+    ? null
+    : provider._testing.cachedApp(provider._testing.entryDirectory(context));
   const bundleId = nativeIdentifierFor(platform, mode);
   const installed = await installedOn(platform, deviceId, bundleId);
   return {
@@ -210,7 +218,7 @@ async function installSimulatorApp(simulatorUdid: string, artifactPath: string):
     timeoutMs: 300_000,
   });
   if (result.exitCode !== 0) {
-    throw new Error(result.stderr.trim() || result.stdout.trim() || "Could not install cached app");
+    throw new Error(result.stderr.trim() || result.stdout.trim() || "Could not install simulator app");
   }
 }
 
@@ -508,7 +516,91 @@ async function buildNativeShell(
   return artifactPath;
 }
 
+function latestAppChange(artifactPath: string): bigint | null {
+  if (!fs.existsSync(artifactPath)) return null;
+  let latest = 0n;
+  const pendingPaths = [artifactPath];
+  while (pendingPaths.length > 0) {
+    const entryPath = pendingPaths.pop()!;
+    const entry = fs.lstatSync(entryPath, { bigint: true });
+    const { ctimeNs } = entry;
+    if (ctimeNs > latest) latest = ctimeNs;
+    if (entry.isDirectory()) {
+      for (const child of fs.readdirSync(entryPath)) {
+        pendingPaths.push(path.join(entryPath, child));
+      }
+    }
+  }
+  return latest;
+}
+
+async function buildAndInstallOneApp(
+  plan: NativeBuildPlan,
+  deviceId: string,
+  environment: AppEnvironment,
+  beforeInstall: () => void,
+): Promise<string> {
+  const { worktreePath, mode, bundleId } = plan;
+  const artifactPath = path.join(
+    worktreePath,
+    ".one",
+    "native",
+    "ios-simulator",
+    `${NATIVE_SHELLS[mode].appName}.app`,
+  );
+  const plistPath = path.join(artifactPath, "Info.plist");
+  const previousChange = latestAppChange(artifactPath);
+  const logsDirectory = path.join(FLEET_CONFIG.stateDirectory, "logs", "native");
+  fs.mkdirSync(logsDirectory, { recursive: true });
+  const logPath = path.join(logsDirectory, `one-${mode}-${randomUUID()}.log`);
+  const log = fs.openSync(logPath, "a");
+  try {
+    const buildEnvironment = {
+      ...process.env,
+      ...xcodeEnvironment(projectXcodeDeveloperDirectory()),
+      ...projectBundleEnv({ environment, mode, port: "embedded" }),
+    };
+    const exitCode = await runLoggedStep("bun", ["run", "build:ios"], worktreePath, buildEnvironment, log);
+    if (exitCode !== 0) throw new Error(`One iOS build failed. See ${logPath}`);
+  } finally {
+    fs.closeSync(log);
+  }
+
+  if (previousChange !== null && latestAppChange(artifactPath) === previousChange) {
+    throw new Error(`One iOS build did not update ${artifactPath}. See ${logPath}`);
+  }
+  const identifier = await run("plutil", [
+    "-extract", "CFBundleIdentifier", "raw", "-expect", "string", "-o", "-", plistPath,
+  ]);
+  if (identifier.exitCode !== 0) {
+    throw new Error(`Could not read One iOS bundle identifier from ${plistPath}`);
+  }
+  const builtBundleId = identifier.stdout.trim();
+  if (builtBundleId !== bundleId) {
+    throw new Error(`One iOS build produced ${builtBundleId}; expected ${bundleId}`);
+  }
+  beforeInstall();
+  await installSimulatorApp(deviceId, artifactPath);
+  return artifactPath;
+}
+
 export type NativeCacheOutcome = "hit" | "built" | "waited" | "forced";
+
+export async function ensureOneApp(
+  worktreePath: string,
+  deviceId: string,
+  mode: BuildMode,
+  { environment = "development", beforeInstall = () => undefined }: {
+    environment?: AppEnvironment;
+    beforeInstall?: () => void;
+  } = {},
+): Promise<NativeBuildPlan & { cacheOutcome: NativeCacheOutcome }> {
+  const plan = await nativeBuildPlan(worktreePath, mode, deviceId);
+  const artifactPath = await serializeOneBuild(`one:${fs.realpathSync(worktreePath)}`, () =>
+    buildAndInstallOneApp(plan, deviceId, environment, beforeInstall),
+  );
+  return { ...plan, artifactPath, installed: true, installedArtifactMatches: true, cacheOutcome: "built" };
+}
 
 export async function ensureNativeShell(
   worktreePath: string,
@@ -516,6 +608,7 @@ export async function ensureNativeShell(
   mode: BuildMode,
   { force = false }: { force?: boolean } = {},
 ): Promise<NativeBuildPlan & { cacheOutcome: NativeCacheOutcome }> {
+  if (FRAMEWORK === "one") throw new Error("One apps build and install through ensureOneApp");
   const initial = await nativeBuildPlan(worktreePath, mode, deviceId);
   let artifactPath = force ? null : initial.artifactPath;
   let cacheOutcome: NativeCacheOutcome = artifactPath ? "hit" : force ? "forced" : "built";
@@ -641,20 +734,22 @@ export async function createRebundledRelease(
       throw new Error(signResult.stderr.trim() || "Could not sign rebundled simulator app");
     }
     await installSimulatorApp(simulatorUdid, destination);
-    const launchResult = await run("xcrun", [
-      "simctl",
-      "launch",
-      "--terminate-running-process",
-      simulatorUdid,
-      NATIVE_SHELLS.release.bundleId,
-    ]);
-    if (launchResult.exitCode !== 0) {
-      throw new Error(
-        launchResult.stderr.trim() || launchResult.stdout.trim() || "Release launch failed",
-      );
-    }
+    await launchEmbeddedApp(simulatorUdid, NATIVE_SHELLS.release.bundleId);
     return { artifactPath: ensured.artifactPath, fingerprint: ensured.fingerprint };
   } finally {
     fs.rmSync(destinationRoot, { recursive: true, force: true });
+  }
+}
+
+export async function launchEmbeddedApp(simulatorUdid: string, bundleId: string): Promise<void> {
+  const launch = await run("xcrun", [
+    "simctl",
+    "launch",
+    "--terminate-running-process",
+    simulatorUdid,
+    bundleId,
+  ]);
+  if (launch.exitCode !== 0) {
+    throw new Error(launch.stderr.trim() || launch.stdout.trim() || "Simulator launch failed");
   }
 }

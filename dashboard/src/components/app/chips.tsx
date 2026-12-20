@@ -80,7 +80,7 @@ export function SlimChip({ device }: { device: Device }) {
 
 export function LaneChip({ lane, compact = false }: { lane: Lane; compact?: boolean }) {
   const health = laneHealth(lane);
-  const endpoint = lane.mode === "release" ? "embedded" : `:${lane.port}`;
+  const endpoint = lane.port === null ? "embedded" : `:${lane.port}`;
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       <Chip tone={health.tone} className="tabular">

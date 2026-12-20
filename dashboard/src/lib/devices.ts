@@ -190,6 +190,7 @@ export function matchesFilters(
 
 export function laneHealth(lane: Lane): { label: string; tone: "live" | "caution" | "danger" } {
   if (lane.healthy) return { label: "ready", tone: "live" };
+  if (lane.port === null) return { label: "install required", tone: "caution" };
   if (lane.processRunning) return { label: "starting", tone: "caution" };
   return { label: "stopped", tone: "danger" };
 }
