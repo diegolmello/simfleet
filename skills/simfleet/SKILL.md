@@ -54,7 +54,8 @@ the HTTP/WebSocket contract.
   `simfleet sim boot <udid>` / `simfleet emu boot <avd>`; both apply and verify the slim profile. Do not
   boot fleet devices with `xcrun simctl boot`, Xcode, Android Studio, or another tool's boot command.
   The server auto-slims strays (Android live; iOS only in its first minutes, because SimSlim reboots).
-  Use `--stock`, `sim restore`, or `emu restore` only on explicit request, and `slim` afterwards.
+  Use `lane up --stock` when the feature needs what slim disables, or to recheck a failure seen only on
+  slim. Use `sim restore` or `emu restore` only on explicit request, and `slim` afterwards.
 - **Get every device from `simfleet lane up`** (`--stock` / `--tablet` when needed). Do not boot, pick,
   or create devices yourself. The fleet is a fixed pool; it never creates simulators or emulators.
 - **Pin agent-device to the lane.** `lane up` prints `agentDeviceEnv` in its JSON and the same values
@@ -217,7 +218,8 @@ the Metro bundling error, "Metro exited", or a timeout.
 
 If `lane up` or `native ensure` fails with 507 "Not enough disk space", stop and report that line as
 BLOCKED: it names the free space, the floor (`SIM_FLEET_MIN_FREE_GB`, default 15 GB), and the largest
-reclaimable caches. Never delete caches to get past it unless the user asks, and never run two cold
+reclaimable caches. When a read-only cleanup estimate is available, such as a tool's `--dry-run`, include
+what it would free. Never delete caches to get past it unless the user asks, and never run two cold
 `native ensure` builds at once on a nearly full disk.
 
 If launch reports Metro not ready, read `simfleet lane log <lane-id>` and fix the actual Metro error
